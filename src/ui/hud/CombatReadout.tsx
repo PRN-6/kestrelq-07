@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GameEngine } from '@/game/core/GameEngine';
-import type { CombatStatusInfo } from '@/types/engine';
+import type { CombatSectorInfo, CombatStatusInfo, EnemyThreatLevel } from '@/types/engine';
 
 const HIT = '#e6e4dc';
 const KILL = '#e2603a';
@@ -82,15 +82,19 @@ export function CombatReadout({ engine }: { engine: GameEngine }) {
   useEffect(() => {
     let hideTimer = 0;
     let aimed = false;
-    const setPlate = (name: string, ratio: number) => {
+    const setPlate = (name: string, ratio: number, threat?: EnemyThreatLevel) => {
       const percent = Math.ceil(ratio * 100);
-      if (nameRef.current) nameRef.current.textContent = name;
+      const isHard = threat === 'hard';
+      if (nameRef.current) {
+        nameRef.current.textContent = isHard ? `[HARD] ${name}` : name;
+        nameRef.current.style.color = isHard ? '#ff9b7b' : '#e6e4dc';
+      }
       if (valueRef.current) valueRef.current.textContent = percent ? `${percent}%` : 'DESTROYED';
       for (const bar of [barRef.current, trailRef.current])
         if (bar) bar.style.transform = `scaleX(${ratio.toFixed(3)})`;
       if (barRef.current)
         barRef.current.style.backgroundColor =
-          ratio > 0.6 ? '#b8b6ad' : ratio > 0.3 ? '#d4942a' : KILL;
+          ratio > 0.6 ? (isHard ? '#e88b5a' : '#b8b6ad') : ratio > 0.3 ? '#d4942a' : KILL;
       if (plateRef.current) plateRef.current.style.opacity = '1';
       window.clearTimeout(hideTimer);
     };
@@ -104,11 +108,11 @@ export function CombatReadout({ engine }: { engine: GameEngine }) {
     const unsubscribe = [
       engine.events.on('combat:target', ({ target }) => {
         aimed = target !== null;
-        if (target) setPlate(target.name, target.integrityRatio);
+        if (target) setPlate(target.name, target.integrityRatio, target.threat);
         else hidePlateAfter(700);
       }),
       engine.events.on('combat:hit', (hit) => {
-        setPlate(hit.name, hit.integrityRatio);
+        setPlate(hit.name, hit.integrityRatio, hit.threat);
         if (!aimed || hit.destroyed) hidePlateAfter(hit.destroyed ? 1800 : 2600);
         const marker = markerRef.current;
         if (marker) {
@@ -124,7 +128,8 @@ export function CombatReadout({ engine }: { engine: GameEngine }) {
           );
         }
         if (hit.destroyed && noticeRef.current) {
-          noticeRef.current.textContent = `${hit.name} destroyed`;
+          noticeRef.current.textContent =
+            hit.threat === 'hard' ? `HARD ${hit.name} destroyed` : `${hit.name} destroyed`;
           noticeRef.current.animate?.(
             [
               { opacity: 0, transform: 'translateY(6px)' },
@@ -202,6 +207,24 @@ export function HostileCount({ engine }: { engine: GameEngine }) {
       HOSTILES:{' '}
       <strong className={clear ? 'text-[#879974]' : 'text-[#e2603a]'}>
         {clear ? 'ALL DOWN, ESC TO RESET' : `${status.hostilesRemaining}/${status.hostilesTotal}`}
+      </strong>
+    </span>
+  );
+}
+
+/** Active map sector and threat rating around the player. */
+export function SectorReadout({ engine }: { engine: GameEngine }) {
+  const [sector, setSector] = useState<CombatSectorInfo | null>(() => engine.combatSector);
+  useEffect(() => engine.events.on('combat:sector', (ev) => setSector(ev.sector)), [engine]);
+  if (!sector) return null;
+  const isHard = sector.threat === 'hard';
+  const cleared = sector.remaining === 0;
+  return (
+    <span>
+      SECTOR:{' '}
+      <strong className={cleared ? 'text-[#879974]' : isHard ? 'text-[#ff8765]' : 'text-[#b8b6ad]'}>
+        {sector.area}
+        {isHard ? ' [HARD]' : ''} ({sector.remaining}/{sector.total})
       </strong>
     </span>
   );

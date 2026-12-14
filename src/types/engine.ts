@@ -85,6 +85,8 @@ export interface ReticleTelemetry {
   readonly cannonReadyRatio: number;
 }
 
+export type EnemyThreatLevel = 'standard' | 'hard';
+
 /** One shell's effect on the machine it hurt most. */
 export interface CombatHitInfo {
   readonly unitId: string;
@@ -93,6 +95,8 @@ export interface CombatHitInfo {
   readonly integrityRatio: number;
   readonly direct: boolean;
   readonly destroyed: boolean;
+  readonly threat?: EnemyThreatLevel;
+  readonly area?: string;
 }
 
 export interface CombatStatusInfo {
@@ -113,6 +117,15 @@ export interface CombatTargetInfo {
   readonly unitId: string;
   readonly name: string;
   readonly integrityRatio: number;
+  readonly threat?: EnemyThreatLevel;
+  readonly area?: string;
+}
+
+export interface CombatSectorInfo {
+  readonly area: string;
+  readonly threat: EnemyThreatLevel;
+  readonly remaining: number;
+  readonly total: number;
 }
 
 export interface RoomPlayerStatus {
@@ -146,6 +159,7 @@ export interface EngineEventMap {
   'combat:status': CombatStatusInfo;
   'combat:defense': PlayerDefenseInfo;
   'combat:target': { target: CombatTargetInfo | null };
+  'combat:sector': { sector: CombatSectorInfo | null };
   'room:changed': CoopRoomState;
   'room:notice': { text: string };
   'engine:error': EngineErrorInfo;

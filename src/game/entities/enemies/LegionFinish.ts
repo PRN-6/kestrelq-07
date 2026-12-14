@@ -16,6 +16,8 @@ export interface LegionFinishUniforms {
   /** World height of the ground underneath; mud fades out above it. */
   readonly uGround: { value: number };
   readonly uField: { value: THREE.Texture };
+  /** 1 for hard-level elite units, 0 for standard units. */
+  readonly uElite: { value: number };
 }
 
 const VERTEX_HEAD = /* glsl */ `
@@ -36,7 +38,7 @@ vWorldY = (modelMatrix * vec4(position, 1.0)).y;
 
 const FRAGMENT_HEAD = /* glsl */ `
 uniform sampler2D uField;
-uniform float uAlert, uPower, uChar, uEmber, uFlash, uTime, uGround;
+uniform float uAlert, uPower, uChar, uEmber, uFlash, uTime, uGround, uElite;
 varying vec4 vMask;
 varying vec3 vPartPos;
 varying vec3 vPartNormal;
@@ -69,6 +71,7 @@ vec3 fine = triField(1.35);
 float ao = wear.x;
 float bare = 0.0;
 // Bone plates and paint carry soft tonal drift; nothing on a battlefield is one colour.
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.42, 0.37, 0.39) + vec3(0.014, 0.01, 0.012), uElite);
 diffuseColor.rgb *= 0.8 + 0.4 * smoothstep(0.25, 0.75, broad.r * 0.7 + fine.r * 0.3);
 diffuseColor.rgb *= 0.95 + 0.1 * fine.b;
 float scuff = scuffs(vPartPos) * smoothstep(0.45, 0.9, ao);
@@ -131,7 +134,9 @@ const CORE_EMISSIVE = /* glsl */ `
 #include <emissivemap_fragment>
 float swirl = texture2D(uField, vec2(vPartPos.x + vPartPos.z * 0.7, vPartPos.y * 0.6 - uTime * 0.16) * 0.8).r;
 float facing = saturate(dot(normalize(normal), normalize(vViewPosition)));
-vec3 plasma = mix(vec3(0.0, 0.42, 0.40), vec3(0.34, 1.0, 0.86), pow(facing, 2.2));
+vec3 idleCore = mix(vec3(0.0, 0.42, 0.40), vec3(0.72, 0.11, 0.06), uElite);
+vec3 brightCore = mix(vec3(0.34, 1.0, 0.86), vec3(1.15, 0.34, 0.14), uElite);
+vec3 plasma = mix(idleCore, brightCore, pow(facing, 2.2));
 plasma = mix(plasma, vec3(1.55, 0.52 - 0.49*uAlert, 0.016) * (1.0 + uAlert), smoothstep(0.0,0.5,uAlert));
 plasma *= 0.55 + 0.95 * smoothstep(0.32, 0.72, swirl);
 totalEmissiveRadiance = plasma * uPower * 2.7 + vec3(1.6, 2.2, 2.0) * uFlash;
@@ -167,7 +172,7 @@ export class LegionFinish {
   readonly core: THREE.MeshStandardMaterial;
   private readonly field = fieldMap();
 
-  constructor(meshes: readonly THREE.Mesh[]) {
+  constructor(meshes: readonly THREE.Mesh[], elite = false) {
     this.field.anisotropy = 4;
     this.uniforms = {
       uPower: { value: 1 },
@@ -178,6 +183,7 @@ export class LegionFinish {
       uTime: { value: 0 },
       uGround: { value: 0 },
       uField: { value: this.field },
+      uElite: { value: elite ? 1 : 0 },
     };
     this.armour = withUniforms(
       new THREE.MeshStandardMaterial({ name: 'Legion_Armour', vertexColors: true }),

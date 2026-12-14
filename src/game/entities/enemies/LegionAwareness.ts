@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { COLLISION_GROUPS, CollisionLayer } from '@/game/physics/CollisionGroups';
-import type { Vector3Snapshot } from '@/types/engine';
+import type { EnemyThreatLevel, Vector3Snapshot } from '@/types/engine';
 import { dampAngleRadians, wrapAngleRadians } from '@/utils/math';
 import type { LegionUnitId, LegionUnitSpec } from './LegionCatalog';
 
@@ -12,6 +12,16 @@ interface Behavior {
   windup: number;
   recovery: number;
   damage: number;
+}
+interface ThreatTuning {
+  readonly sightScale: number;
+  readonly proximityMetres: number;
+  readonly memorySeconds: number;
+  readonly windupScale: number;
+  readonly recoveryScale: number;
+  readonly damageScale: number;
+  readonly turretTrackRate: number;
+  readonly pulseSpeed: number;
 }
 
 const profiles: Record<LegionUnitId, Behavior> = {
@@ -25,8 +35,30 @@ const profiles: Record<LegionUnitId, Behavior> = {
 };
 
 export const PROXIMITY_METRES = 15;
+export const THREAT_TUNING: Record<EnemyThreatLevel, ThreatTuning> = {
+  standard: {
+    sightScale: 1,
+    proximityMetres: PROXIMITY_METRES,
+    memorySeconds: 3,
+    windupScale: 1,
+    recoveryScale: 1,
+    damageScale: 1,
+    turretTrackRate: 5.5,
+    pulseSpeed: 29,
+  },
+  hard: {
+    sightScale: 1.25,
+    proximityMetres: 22,
+    memorySeconds: 5,
+    windupScale: 0.72,
+    recoveryScale: 0.65,
+    damageScale: 1.5,
+    turretTrackRate: 8.2,
+    pulseSpeed: 37,
+  },
+};
+
 const HALF_VIEW = Math.PI / 3;
-const MEMORY_SECONDS = 3;
 const ALIGNMENT = 0.12;
 const CONTACT_REACH = 3.3;
 
@@ -44,9 +76,24 @@ export class LegionAwareness {
   private cooldown = 0;
   private scanTime = 0;
   readonly profile: Behavior;
+  readonly threat: EnemyThreatLevel;
+  readonly pulseSpeed: number;
+  private readonly tuning: ThreatTuning;
 
-  constructor(private readonly spec: LegionUnitSpec) {
-    this.profile = profiles[spec.id];
+  constructor(
+    private readonly spec: LegionUnitSpec,
+    threat: EnemyThreatLevel = 'standard',
+  ) {
+    this.threat = threat;
+    this.tuning = THREAT_TUNING[threat];
+    const base = profiles[spec.id];
+    this.profile = {
+      sight: base.sight * this.tuning.sightScale,
+      windup: base.windup * this.tuning.windupScale,
+      recovery: base.recovery * this.tuning.recoveryScale,
+      damage: Math.round(base.damage * this.tuning.damageScale),
+    };
+    this.pulseSpeed = this.tuning.pulseSpeed;
   }
 
   reset() {
@@ -74,7 +121,7 @@ export class LegionAwareness {
     if (player) {
       this.direction.subVectors(player, this.origin);
       distance = this.direction.length();
-      near = distance <= PROXIMITY_METRES;
+      near = distance <= this.tuning.proximityMetres;
       const bearing = Math.atan2(-this.direction.x, -this.direction.z);
       const inView =
         distance <= this.profile.sight &&
@@ -91,7 +138,7 @@ export class LegionAwareness {
     }
 
     if (player && (visible || near)) {
-      this.memory = MEMORY_SECONDS;
+      this.memory = this.tuning.memorySeconds;
       this.lastKnown.copy(player);
     } else this.memory = Math.max(0, this.memory - dt);
 
@@ -102,8 +149,10 @@ export class LegionAwareness {
       this.memory > 0 ? Math.atan2(-dx, -dz) - hullYaw : Math.sin(this.scanTime * 0.85) * 0.56;
     const targetPitch =
       this.memory > 0 ? Math.atan2(this.lastKnown.y - this.origin.y, Math.hypot(dx, dz)) : 0.035;
-    this.yaw = wrapAngleRadians(dampAngleRadians(this.yaw, targetYaw, 5.5, dt));
-    this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, 5.5, dt);
+    this.yaw = wrapAngleRadians(
+      dampAngleRadians(this.yaw, targetYaw, this.tuning.turretTrackRate, dt),
+    );
+    this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, this.tuning.turretTrackRate, dt);
 
     this.state = visible ? 'tracking' : this.memory > 0 ? 'search' : 'patrol';
     const aligned =

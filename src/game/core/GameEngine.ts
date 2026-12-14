@@ -15,7 +15,7 @@ import {
   LEGION_UNIT_IDS,
   type LegionUnitId,
 } from '@/game/entities/enemies/LegionCatalog';
-import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
+import { LEGION_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/LegionDeployment';
 import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
 import { LegionRig } from '@/game/entities/enemies/LegionRig';
 import { Cockpit } from '@/game/entities/mech/Cockpit';
@@ -43,6 +43,7 @@ import { SandboxEnvironment } from '@/game/world/environments/SandboxEnvironment
 import { SandboxTerrain } from '@/game/world/terrain/SandboxTerrain';
 import type {
   CameraMode,
+  CombatSectorInfo,
   CombatStatusInfo,
   CombatTargetInfo,
   CoopRoomState,
@@ -103,6 +104,8 @@ export class GameEngine {
   private engagement: EngagementSystem | null = null;
   private targetScanTimer = 0;
   private lastTargetKey = '';
+  private lastSectorKey = '';
+  private currentSector: CombatSectorInfo | null = null;
   private readonly hangarFinishes: LegionFinish[] = [];
   private playerMech: PlayerMechProxy | null = null;
   private playerModels: KestrelModels | null = null;
@@ -147,6 +150,10 @@ export class GameEngine {
 
   get combatStatus(): CombatStatusInfo {
     return this.engagement?.status ?? { hostilesRemaining: 0, hostilesTotal: 0 };
+  }
+
+  get combatSector(): CombatSectorInfo | null {
+    return this.currentSector;
   }
 
   get roomState(): CoopRoomState {
@@ -604,6 +611,7 @@ export class GameEngine {
     }
     this.engagement?.reset();
     this.publishTarget(null);
+    this.refreshSector();
     this.cameraController?.resetView();
     this.gameLoop?.time.reset();
     this.events.emit('sandbox:reset', { timestamp: Date.now() });
@@ -847,6 +855,7 @@ export class GameEngine {
     if (this.engagement && this.targetScanTimer <= 0) {
       this.targetScanTimer = 0.1;
       this.publishTarget(this.engagement.findTarget(this.cameraController.camera));
+      this.refreshSector();
     }
 
     if (this.lighting && this.playerMech) {
@@ -898,6 +907,16 @@ export class GameEngine {
     if (key === this.lastTargetKey) return;
     this.lastTargetKey = key;
     this.events.emit('combat:target', { target });
+  }
+
+  private refreshSector(): void {
+    const pos = this.playerMech?.getPositionSnapshot();
+    const sector = pos ? resolveCombatSector(pos, this.enemyUnits) : null;
+    const key = sector ? `${sector.area}:${sector.threat}:${sector.remaining}/${sector.total}` : '';
+    if (key === this.lastSectorKey) return;
+    this.lastSectorKey = key;
+    this.currentSector = sector;
+    this.events.emit('combat:sector', { sector });
   }
 
   private handleSystemHotkeys(): void {
@@ -1030,7 +1049,7 @@ export class GameEngine {
         this.scene,
         this.physicsWorld,
         scenes[item.unit].clone(),
-        { ...item.cfg, spec: LEGION_CATALOG[item.unit] },
+        { ...item.cfg, spec: LEGION_CATALOG[item.unit], threat: item.threat, area: item.area },
         (from) => this.getNearestLivingPlayer(from),
         (worldPos, massKg) => {
           const dist = this.distanceToPlayer(worldPos);
@@ -1337,6 +1356,7 @@ export class GameEngine {
           { x: msg.d[0], y: msg.d[1], z: msg.d[2] },
           msg.reach,
           unit?.rigidBody,
+          unit?.awareness.pulseSpeed,
         );
         break;
       }

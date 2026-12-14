@@ -13,7 +13,7 @@ import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { LegionLocomotionSystem } from '@/game/systems/locomotion/LegionLocomotionSystem';
 import { randomStream } from '@/game/world/terrain/Valley';
-import type { Vector3Snapshot } from '@/types/engine';
+import type { EnemyThreatLevel, Vector3Snapshot } from '@/types/engine';
 import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
 
 export interface EnemyUnitSpawnConfig {
@@ -22,12 +22,16 @@ export interface EnemyUnitSpawnConfig {
   readonly spawn: Vector3Snapshot;
   readonly initialYawRad?: number;
   readonly patrolPoints?: readonly Vector3Snapshot[];
+  readonly threat?: EnemyThreatLevel;
+  readonly area?: string;
 }
 
 export class EnemyUnit implements EnemyUnitEntity {
   readonly id: string;
   readonly faction = 'legion' as const;
   readonly spec: LegionUnitSpec;
+  readonly threat: EnemyThreatLevel;
+  readonly area: string;
   readonly rig: LegionRig;
   readonly object3D: THREE.Group;
   readonly finish: LegionFinish;
@@ -70,6 +74,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   private waitTimer = 0;
 
   private visualGroundY = 0;
+  private readonly maxIntegrity: number;
   private integrity: number;
   private collapse: LegionCollapse | null = null;
   private wreckAge = 0;
@@ -88,7 +93,10 @@ export class EnemyUnit implements EnemyUnitEntity {
   ) {
     this.id = config.instanceId;
     this.spec = config.spec;
-    this.awareness = new LegionAwareness(config.spec);
+    this.threat = config.threat ?? 'standard';
+    this.area = config.area ?? 'Vesper Crossing';
+    this.maxIntegrity = Math.round(config.spec.integrity * (this.threat === 'hard' ? 1.5 : 1));
+    this.awareness = new LegionAwareness(config.spec, this.threat);
     this.initialSpawn = config.spawn;
     this.patrolPoints = config.patrolPoints ?? [config.spawn];
     // Start a patrol facing its first destination, before the first sight check.
@@ -102,11 +110,11 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.rig = new LegionRig(modelScene);
     this.object3D = this.rig.root;
     this.object3D.name = `Enemy_${config.instanceId}`;
-    this.finish = new LegionFinish(this.rig.meshes);
+    this.finish = new LegionFinish(this.rig.meshes, this.threat === 'hard');
     // Hydraulic rods are too thin to notice in a puddle's reflection.
     for (const mesh of this.rig.meshes)
       if (/Cylinder|Piston/.test(mesh.name)) mesh.layers.set(GROUND_COVER_LAYER);
-    this.integrity = config.spec.integrity;
+    this.integrity = this.maxIntegrity;
     this.random = randomStream(
       [...config.instanceId].reduce((n, c) => n * 31 + c.charCodeAt(0), 7),
     );
@@ -158,7 +166,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   get integrityRatio(): number {
-    return Math.max(0, this.integrity / this.spec.integrity);
+    return Math.max(0, this.integrity / this.maxIntegrity);
   }
 
   /** Seconds since the machine was destroyed, 0 while it is alive. */
@@ -322,7 +330,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   resetToSpawn(): void {
-    this.integrity = this.spec.integrity;
+    this.integrity = this.maxIntegrity;
     this.collapse = null;
     this.wreckAge = 0;
     Object.assign(this.flinch, { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 });
@@ -504,20 +512,23 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.turretYawDeg = radToDeg(contact.yaw);
     this.turretPitchDeg = radToDeg(contact.pitch);
 
-    // The small runner must close to contact range. Other units keep their
-    // patrol route and brace in place during the visible attack windup.
+    // The small runner must close to contact range. Hard units patrol faster and keep moving during search.
     let wishX = 0;
     let wishZ = 0;
     this.yawRate = 0;
-    const hold = contact.state === 'charging' || contact.state === 'search';
+    const isHard = this.threat === 'hard';
+    const hold = isHard
+      ? contact.state === 'charging'
+      : contact.state === 'charging' || contact.state === 'search';
     if (this.spec.id === 'mine' && contact.state === 'tracking' && player) {
       const { x, z } = contact.direction;
       const prevYaw = this.yawRad;
-      this.yawRad = dampAngleRadians(prevYaw, Math.atan2(-x, -z), 5, fixedDt);
+      this.yawRad = dampAngleRadians(prevYaw, Math.atan2(-x, -z), isHard ? 7 : 5, fixedDt);
       this.yawRate = wrapAngleRadians(this.yawRad - prevYaw) / fixedDt;
       if (Math.hypot(player.x - pos.x, player.z - pos.z) > 2.45) {
-        wishX = x * this.spec.patrolSpeedMps;
-        wishZ = z * this.spec.patrolSpeedMps;
+        const rushSpeed = this.spec.patrolSpeedMps * (isHard ? 1.3 : 1);
+        wishX = x * rushSpeed;
+        wishZ = z * rushSpeed;
       }
     } else if (!hold && this.patrolPoints.length > 1) {
       if (this.waitTimer > 0) {
@@ -529,13 +540,14 @@ export class EnemyUnit implements EnemyUnitEntity {
         const dist = Math.hypot(dx, dz);
         if (dist < 1.3) {
           this.waypointIndex = (this.waypointIndex + 1) % this.patrolPoints.length;
-          this.waitTimer = 0.9;
+          this.waitTimer = isHard ? 0.35 : 0.9;
         } else {
-          wishX = (dx / dist) * this.spec.patrolSpeedMps;
-          wishZ = (dz / dist) * this.spec.patrolSpeedMps;
+          const moveSpeed = this.spec.patrolSpeedMps * (isHard ? 1.22 : 1);
+          wishX = (dx / dist) * moveSpeed;
+          wishZ = (dz / dist) * moveSpeed;
           const desiredYaw = Math.atan2(-wishX, -wishZ);
           const prevYaw = this.yawRad;
-          this.yawRad = dampAngleRadians(this.yawRad, desiredYaw, 3.2, fixedDt);
+          this.yawRad = dampAngleRadians(this.yawRad, desiredYaw, isHard ? 4.4 : 3.2, fixedDt);
           this.yawRate = fixedDt > 0 ? wrapAngleRadians(this.yawRad - prevYaw) / fixedDt : 0;
         }
       }

@@ -5,7 +5,7 @@ import { MAX_PLAYERS } from '@/game/net/messages';
 import { useGameStore } from '@/stores/useGameStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import type { GrappleState, ReticleTelemetry } from '@/types/engine';
-import { CombatReadout, DefenseReadout, HostileCount } from '@/ui/hud/CombatReadout';
+import { CombatReadout, DefenseReadout, HostileCount, SectorReadout } from '@/ui/hud/CombatReadout';
 
 const grappleLabels: Record<GrappleState, string> = {
   ready: 'Ready',
@@ -161,6 +161,7 @@ export function SandboxHud() {
                 </strong>
               </span>
               {engine && <HostileCount engine={engine} />}
+              {engine && <SectorReadout engine={engine} />}
               <span>
                 INPUT:{' '}
                 <strong className={pointerLocked ? 'text-[#879974]' : 'text-[#b8b6ad]'}>

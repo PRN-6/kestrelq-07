@@ -13,6 +13,7 @@ interface Pulse {
   direction: THREE.Vector3;
   remaining: number;
   damage: number;
+  speed: number;
   visualOnly?: boolean;
 }
 
@@ -100,6 +101,7 @@ export class EnemyAttacks {
       direction: contact.direction.clone(),
       remaining: contact.pulseReach,
       damage: contact.profile.damage,
+      speed: contact.pulseSpeed,
     });
     if (this.coop) {
       this.hooks.onPulseLaunched?.(contact.origin, contact.direction, contact.pulseReach, source);
@@ -111,6 +113,7 @@ export class EnemyAttacks {
     direction: Vector3Snapshot,
     reach: number,
     source?: RAPIER.RigidBody,
+    speed = SPEED,
   ): void {
     const dir = new THREE.Vector3(direction.x, direction.y, direction.z).normalize();
     const mesh = new THREE.Mesh(this.geometry, this.material);
@@ -125,6 +128,7 @@ export class EnemyAttacks {
       direction: dir,
       remaining: reach,
       damage: 0,
+      speed,
       visualOnly: true,
     });
   }
@@ -162,7 +166,7 @@ export class EnemyAttacks {
     if (!this.disabled || this.coop) {
       for (let i = this.pulses.length - 1; i >= 0; i--) {
         const pulse = this.pulses[i]!;
-        const distance = Math.min(pulse.remaining, SPEED * dt);
+        const distance = Math.min(pulse.remaining, pulse.speed * dt);
         const pos = pulse.mesh.position;
         // Sweep the entire step so intervening cover can catch an airborne pulse.
         const hit = this.physics.castRay(pos, pulse.direction, distance, {

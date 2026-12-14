@@ -3,6 +3,7 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { patrolClearance } from '@/game/entities/enemies/LegionDeployment';
 import {
   BRIDGE_Z,
   HALF,
@@ -219,6 +220,10 @@ export function generateFullMapRoadsideLayout(
       if (Math.hypot(x - rx, z - rz) < rr + Math.max(solidRadius, footprintRadius * 0.5)) {
         return false;
       }
+    }
+
+    if (solidRadius > 0 && patrolClearance(x, z) < solidRadius + 2.2) {
+      return false;
     }
 
     if (!isClearOfScenery(x, z, Math.max(solidRadius, 0.25) + 0.35)) {

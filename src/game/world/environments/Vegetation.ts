@@ -376,7 +376,7 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
         const y = heightAt(x, z);
         const h = 5.4 + (random() + noise(x * 0.031, z * 0.031)) * 7;
         // The random sequence runs on either way, so the rest of the forest stays put.
-        const open = !town || patrolClearance(x, z) > 3;
+        const open = patrolClearance(x, z) > 3;
         if (d > 108 || random() < 0.58) {
           const fir = {
             ...{ x, y, z, h, yaw: random() * Math.PI * 2, kind: Math.floor(random() * 3) },

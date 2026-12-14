@@ -138,6 +138,8 @@ export class EngagementSystem {
         integrityRatio: unit.integrityRatio,
         direct,
         destroyed,
+        threat: unit.threat,
+        area: unit.area,
       };
       if (!best || info.destroyed || (!best.destroyed && info.damage > best.damage)) best = info;
     }
@@ -171,6 +173,8 @@ export class EngagementSystem {
         integrityRatio: unit.integrityRatio,
         direct,
         destroyed,
+        threat: unit.threat,
+        area: unit.area,
       });
     }
   }
@@ -192,7 +196,13 @@ export class EngagementSystem {
     if (!hit || handle === undefined) return null;
     const unit = this.units.find((u) => !u.isDestroyed && u.ownsBody(handle));
     return unit
-      ? { unitId: unit.id, name: unit.spec.name, integrityRatio: unit.integrityRatio }
+      ? {
+          unitId: unit.id,
+          name: unit.spec.name,
+          integrityRatio: unit.integrityRatio,
+          threat: unit.threat,
+          area: unit.area,
+        }
       : null;
   }
 
