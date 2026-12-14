@@ -1,0 +1,63 @@
+import type { QualityPresetConfig, QualityPresetName } from '@/types/engine';
+
+export const QUALITY_PRESETS: Record<QualityPresetName, QualityPresetConfig> = {
+  low: {
+    id: 'low',
+    label: 'LOW',
+    resolutionScale: 0.75,
+    maxPixelRatio: 1.0,
+    shadowsEnabled: false,
+    shadowMapSize: 512,
+    shadowFilter: 'pcf',
+    postProcessingEnabled: false,
+    bloomEnabled: false,
+    maxAnisotropy: 1,
+    drawDistance: 220,
+  },
+  medium: {
+    id: 'medium',
+    label: 'MEDIUM',
+    resolutionScale: 0.9,
+    maxPixelRatio: 1.5,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    shadowFilter: 'pcf',
+    postProcessingEnabled: false,
+    bloomEnabled: false,
+    maxAnisotropy: 4,
+    drawDistance: 320,
+  },
+  high: {
+    id: 'high',
+    label: 'HIGH',
+    resolutionScale: 1.0,
+    maxPixelRatio: 1.5,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    shadowFilter: 'pcf-soft',
+    postProcessingEnabled: true,
+    bloomEnabled: true,
+    maxAnisotropy: 8,
+    drawDistance: 480,
+  },
+  ultra: {
+    id: 'ultra',
+    label: 'ULTRA',
+    resolutionScale: 1.0,
+    maxPixelRatio: 2.0,
+    shadowsEnabled: true,
+    shadowMapSize: 4096,
+    shadowFilter: 'pcf-soft',
+    postProcessingEnabled: true,
+    bloomEnabled: true,
+    maxAnisotropy: 16,
+    drawDistance: 700,
+  },
+};
+
+export const QUALITY_PRESET_ORDER: readonly QualityPresetName[] = [
+  'low',
+  'medium',
+  'high',
+  'ultra',
+];

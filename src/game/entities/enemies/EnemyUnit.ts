@@ -1,0 +1,674 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { ENGINE_CONFIG } from '@/config/engineConfig';
+import type { EnemyUnitEntity } from '@/game/entities/enemies/EnemyRegistry';
+import type { LegionUnitSpec } from '@/game/entities/enemies/LegionCatalog';
+import { LegionAwareness } from './LegionAwareness';
+import { LegionCollapse } from '@/game/entities/enemies/LegionCollapse';
+import type { UnitState } from '@/game/net/messages';
+import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
+import { LegionRig } from '@/game/entities/enemies/LegionRig';
+import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
+import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { LegionLocomotionSystem } from '@/game/systems/locomotion/LegionLocomotionSystem';
+import { randomStream } from '@/game/world/terrain/Valley';
+import type { Vector3Snapshot } from '@/types/engine';
+import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
+
+export interface EnemyUnitSpawnConfig {
+  readonly instanceId: string;
+  readonly spec: LegionUnitSpec;
+  readonly spawn: Vector3Snapshot;
+  readonly initialYawRad?: number;
+  readonly patrolPoints?: readonly Vector3Snapshot[];
+}
+
+export class EnemyUnit implements EnemyUnitEntity {
+  readonly id: string;
+  readonly faction = 'legion' as const;
+  readonly spec: LegionUnitSpec;
+  readonly rig: LegionRig;
+  readonly object3D: THREE.Group;
+  readonly finish: LegionFinish;
+  /** Fires once, when a destroyed machine's hull reaches the ground. */
+  onCrash?: () => void;
+  readonly awareness: LegionAwareness;
+  onAttack?: (contact: LegionAwareness, source: RAPIER.RigidBody) => void;
+
+  private readonly physicsWorld: PhysicsWorld;
+  private readonly physicsBody: CreatedPhysicsBody;
+  private readonly locomotion: LegionLocomotionSystem;
+  private readonly patrolPoints: readonly Vector3Snapshot[];
+  private readonly initialSpawn: Vector3Snapshot;
+  private readonly initialYawRad: number;
+  private readonly getPlayerPosition: (from?: Vector3Snapshot) => Vector3Snapshot | null;
+
+  private readonly prevPhysicsPos = new THREE.Vector3();
+  private readonly currPhysicsPos = new THREE.Vector3();
+  private readonly interpolatedPos = new THREE.Vector3();
+
+  private remoteControlled = false;
+  private remoteAlert = 0;
+  private readonly remoteTargetPos = new THREE.Vector3();
+  private remoteTargetYaw = 0;
+  private remoteTargetTraverse = 0;
+  private remoteTargetElevation = 2;
+  private remoteAgeSec = 0;
+  private hasRemoteState = false;
+
+  private yawRad = 0;
+  private yawRate = 0;
+  private velocityX = 0;
+  private velocityZ = 0;
+  private supportGroundY = 0;
+  private terrainPitchDeg = 0;
+  private terrainRollDeg = 0;
+  private turretYawDeg = 0;
+  private turretPitchDeg = 2;
+  private waypointIndex = 0;
+  private waitTimer = 0;
+
+  private visualGroundY = 0;
+  private integrity: number;
+  private collapse: LegionCollapse | null = null;
+  private wreckAge = 0;
+  /** Recoil of the whole chassis after a hit, in degrees of pitch and roll. */
+  private readonly flinch = { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 };
+  private readonly random: () => number;
+  private disposed = false;
+
+  constructor(
+    scene: THREE.Scene,
+    physicsWorld: PhysicsWorld,
+    modelScene: THREE.Group,
+    config: EnemyUnitSpawnConfig,
+    getPlayerPosition: (from?: Vector3Snapshot) => Vector3Snapshot | null,
+    onFootstep?: (worldPos: Vector3Snapshot, massKg: number) => void,
+  ) {
+    this.id = config.instanceId;
+    this.spec = config.spec;
+    this.awareness = new LegionAwareness(config.spec);
+    this.initialSpawn = config.spawn;
+    this.patrolPoints = config.patrolPoints ?? [config.spawn];
+    // Start a patrol facing its first destination, before the first sight check.
+    const next = this.patrolPoints[1];
+    this.initialYawRad =
+      config.initialYawRad ??
+      (next ? Math.atan2(config.spawn.x - next.x, config.spawn.z - next.z) : 0);
+    this.getPlayerPosition = getPlayerPosition;
+
+    this.physicsWorld = physicsWorld;
+    this.rig = new LegionRig(modelScene);
+    this.object3D = this.rig.root;
+    this.object3D.name = `Enemy_${config.instanceId}`;
+    this.finish = new LegionFinish(this.rig.meshes);
+    // Hydraulic rods are too thin to notice in a puddle's reflection.
+    for (const mesh of this.rig.meshes)
+      if (/Cylinder|Piston/.test(mesh.name)) mesh.layers.set(GROUND_COVER_LAYER);
+    this.integrity = config.spec.integrity;
+    this.random = randomStream(
+      [...config.instanceId].reduce((n, c) => n * 31 + c.charCodeAt(0), 7),
+    );
+    scene.add(this.object3D);
+
+    const startGroundHit = physicsWorld.castRay(
+      { x: config.spawn.x, y: config.spawn.y + 8, z: config.spawn.z },
+      { x: 0, y: -1, z: 0 },
+      24,
+      { solid: true, filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER },
+    );
+    const groundY = startGroundHit ? startGroundHit.point.y : config.spawn.y;
+    const bodyStartPos = {
+      x: config.spawn.x,
+      y: groundY + config.spec.chassisRideHeight,
+      z: config.spawn.z,
+    };
+
+    this.physicsBody = physicsWorld.createLegionHullBody(
+      bodyStartPos,
+      config.spec.hullHalfHeight,
+      config.spec.hullRadius,
+      config.spec.massKg,
+      config.spec.turretHull,
+    );
+
+    this.locomotion = new LegionLocomotionSystem(physicsWorld, this.physicsBody.rigidBody);
+    if (onFootstep) {
+      this.locomotion.onStepTouchdown = () => {
+        onFootstep(
+          {
+            x: this.object3D.position.x,
+            y: this.object3D.position.y,
+            z: this.object3D.position.z,
+          },
+          this.spec.massKg,
+        );
+      };
+    }
+    this.resetToSpawn();
+  }
+
+  get active(): boolean {
+    return !this.disposed && !this.isDestroyed;
+  }
+
+  get isDestroyed(): boolean {
+    return this.integrity <= 0;
+  }
+
+  get integrityRatio(): number {
+    return Math.max(0, this.integrity / this.spec.integrity);
+  }
+
+  /** Seconds since the machine was destroyed, 0 while it is alive. */
+  get wreckAgeSec(): number {
+    return this.wreckAge;
+  }
+
+  get currentIntegrity(): number {
+    return this.integrity;
+  }
+
+  get rigidBody(): RAPIER.RigidBody {
+    return this.physicsBody.rigidBody;
+  }
+
+  get awarenessState(): 'patrol' | 'search' | 'tracking' | 'charging' {
+    if (!this.remoteControlled) return this.awareness.state;
+    return this.remoteAlert > 0.45 ? 'charging' : this.remoteAlert > 0.01 ? 'tracking' : 'patrol';
+  }
+
+  ownsBody(handle: number): boolean {
+    return this.physicsBody.rigidBody.handle === handle;
+  }
+
+  networkState(): UnitState {
+    const pos = this.physicsBody.rigidBody.translation();
+    return {
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      yaw: this.yawRad,
+      vx: this.velocityX,
+      vz: this.velocityZ,
+      traverse: this.turretYawDeg,
+      elevation: this.turretPitchDeg,
+      alert: this.isDestroyed
+        ? 0
+        : this.awareness.state === 'patrol'
+          ? 0
+          : 0.4 + 0.6 * this.awareness.charge,
+      integrity: this.integrity,
+    };
+  }
+
+  setRemoteControlled(remote: boolean): void {
+    if (this.remoteControlled === remote) return;
+    this.remoteControlled = remote;
+    this.hasRemoteState = false;
+    this.remoteAlert = 0;
+    this.remoteAgeSec = 0;
+    if (!this.isDestroyed && !this.disposed) {
+      this.physicsBody.rigidBody.setBodyType(
+        remote ? RAPIER.RigidBodyType.KinematicPositionBased : RAPIER.RigidBodyType.Dynamic,
+        true,
+      );
+      this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    }
+  }
+
+  /** Centre of the hull as drawn, where fire and smoke come from. */
+  getCorePosition(out: THREE.Vector3): THREE.Vector3 {
+    this.rig.chassis.getWorldPosition(out);
+    out.y += 0.2;
+    return out;
+  }
+
+  /**
+   * Removes structural strength. Returns true on the shot that destroys the
+   * machine; it then collapses where it stands and stays there as a wreck.
+   */
+  takeDamage(amount: number, push: THREE.Vector3): boolean {
+    if (this.disposed || this.isDestroyed || amount <= 0) return false;
+    this.integrity = Math.max(0, this.integrity - amount);
+    this.applyHitFlinch(amount, push);
+    if (!this.isDestroyed) return false;
+    this.beginCollapse(push);
+    return true;
+  }
+
+  /** Applies authoritative damage received from the host in co-op. */
+  applyNetworkHit(amount: number, remaining: number, push: THREE.Vector3): boolean {
+    if (this.disposed || this.isDestroyed) return false;
+    this.integrity = Math.max(0, Math.min(this.integrity, remaining));
+    this.applyHitFlinch(amount, push);
+    if (!this.isDestroyed) return false;
+    this.beginCollapse(push);
+    return true;
+  }
+
+  /** Updates a guest-side unit from a host Legion snapshot. Returns true if it newly collapsed. */
+  applyNetworkState(state: UnitState): boolean {
+    if (this.disposed) return false;
+    const firstSnapshot = !this.hasRemoteState;
+    if (firstSnapshot && !this.isDestroyed) {
+      this.hasRemoteState = true;
+      const body = this.physicsBody.rigidBody;
+      body.setTranslation({ x: state.x, y: state.y, z: state.z }, true);
+      body.setNextKinematicTranslation({ x: state.x, y: state.y, z: state.z });
+      this.prevPhysicsPos.set(state.x, state.y, state.z);
+      this.currPhysicsPos.set(state.x, state.y, state.z);
+      this.yawRad = state.yaw;
+      this.turretYawDeg = state.traverse;
+      this.turretPitchDeg = state.elevation;
+      this.supportGroundY = state.y - this.spec.chassisRideHeight;
+      this.visualGroundY = this.supportGroundY;
+      this.object3D.position.set(state.x, this.visualGroundY, state.z);
+      this.object3D.rotation.y = this.yawRad;
+      this.object3D.updateMatrixWorld(true);
+      this.locomotion.reset(this.rig, this.object3D.position, this.yawRad);
+    }
+
+    if (!this.isDestroyed && state.integrity <= 0) {
+      this.integrity = 0;
+      this.beginCollapse(new THREE.Vector3(0, 0, 1));
+      return true;
+    }
+
+    if (!this.isDestroyed) {
+      this.integrity = Math.min(this.integrity, Math.max(0, state.integrity));
+    }
+    this.remoteAlert = clamp(state.alert, 0, 1);
+    this.remoteTargetPos.set(state.x, state.y, state.z);
+    this.remoteTargetYaw = state.yaw;
+    this.velocityX = state.vx;
+    this.velocityZ = state.vz;
+    this.remoteTargetTraverse = state.traverse;
+    this.remoteTargetElevation = state.elevation;
+    this.remoteAgeSec = 0;
+    return false;
+  }
+
+  private applyHitFlinch(amount: number, push: THREE.Vector3): void {
+    this.finish.uniforms.uFlash.value = Math.min(1, 0.35 + amount / 130);
+    const kick = clamp((amount * 26) / Math.sqrt(this.spec.massKg), 10, 95);
+    const right = push.x * Math.cos(this.yawRad) - push.z * Math.sin(this.yawRad);
+    const back = push.x * Math.sin(this.yawRad) + push.z * Math.cos(this.yawRad);
+    this.flinch.pitchSpeed += back * kick;
+    this.flinch.rollSpeed -= right * kick;
+  }
+
+  private beginCollapse(push: THREE.Vector3): void {
+    this.awareness.reset();
+    this.finish.uniforms.uAlert.value = 0;
+
+    const body = this.physicsBody.rigidBody;
+    body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+    body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
+    this.velocityX = this.velocityZ = this.yawRate = 0;
+    this.wreckAge = 0;
+    this.collapse = new LegionCollapse({
+      rig: this.rig,
+      hullRadius: this.spec.hullRadius,
+      push,
+      yawRad: this.yawRad,
+      terrainPitchRad: (this.terrainPitchDeg * Math.PI) / 180,
+      turretYawRad: (this.turretYawDeg * Math.PI) / 180,
+      turretPitchRad: (this.turretPitchDeg * Math.PI) / 180,
+      random: this.random,
+      sampleGround: (x, z) => this.sampleGround(x, z),
+    });
+  }
+
+  resetToSpawn(): void {
+    this.integrity = this.spec.integrity;
+    this.collapse = null;
+    this.wreckAge = 0;
+    Object.assign(this.flinch, { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 });
+    const { uPower, uChar, uEmber, uFlash } = this.finish.uniforms;
+    uPower.value = 1;
+    uChar.value = uEmber.value = uFlash.value = 0;
+    this.hasRemoteState = false;
+    this.remoteAlert = 0;
+    this.remoteAgeSec = 0;
+    this.physicsBody.rigidBody.setBodyType(
+      this.remoteControlled
+        ? RAPIER.RigidBodyType.KinematicPositionBased
+        : RAPIER.RigidBodyType.Dynamic,
+      true,
+    );
+    const startHit = this.physicsWorld.castRay(
+      { x: this.initialSpawn.x, y: this.initialSpawn.y + 8, z: this.initialSpawn.z },
+      { x: 0, y: -1, z: 0 },
+      24,
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+    const groundY = startHit ? startHit.point.y : this.initialSpawn.y;
+    const bodyPos = {
+      x: this.initialSpawn.x,
+      y: groundY + this.spec.chassisRideHeight,
+      z: this.initialSpawn.z,
+    };
+
+    this.physicsBody.rigidBody.setTranslation(bodyPos, true);
+    this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.prevPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
+    this.currPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
+
+    this.yawRad = this.initialYawRad;
+    this.yawRate = 0;
+    this.velocityX = 0;
+    this.velocityZ = 0;
+    this.supportGroundY = groundY;
+    this.visualGroundY = groundY;
+    this.terrainPitchDeg = 0;
+    this.terrainRollDeg = 0;
+    this.turretYawDeg = 0;
+    this.turretPitchDeg = 2;
+    this.waypointIndex = this.patrolPoints.length > 1 ? 1 : 0;
+    this.waitTimer = 0;
+    this.awareness.reset();
+    this.finish.uniforms.uAlert.value = 0;
+
+    this.object3D.position.set(bodyPos.x, groundY, bodyPos.z);
+    this.object3D.rotation.y = this.yawRad;
+    this.object3D.updateMatrixWorld(true);
+
+    this.rig.applyNeutral();
+    this.rig.setTurret(0, 2);
+    this.locomotion.reset(this.rig, this.object3D.position, this.yawRad);
+  }
+
+  fixedUpdate(fixedDt: number): void {
+    if (this.disposed || this.isDestroyed) {
+      return;
+    }
+
+    if (this.remoteControlled) {
+      if (!this.hasRemoteState) return;
+      const pos = this.physicsBody.rigidBody.translation();
+      this.prevPhysicsPos.set(pos.x, pos.y, pos.z);
+      if (this.remoteAgeSec < 0.22) {
+        this.remoteAgeSec += fixedDt;
+        this.remoteTargetPos.x += this.velocityX * fixedDt;
+        this.remoteTargetPos.z += this.velocityZ * fixedDt;
+      }
+      const distSq =
+        (this.remoteTargetPos.x - pos.x) ** 2 +
+        (this.remoteTargetPos.y - pos.y) ** 2 +
+        (this.remoteTargetPos.z - pos.z) ** 2;
+      let nx: number;
+      let ny: number;
+      let nz: number;
+      if (distSq > 36) {
+        nx = this.remoteTargetPos.x;
+        ny = this.remoteTargetPos.y;
+        nz = this.remoteTargetPos.z;
+        this.physicsBody.rigidBody.setTranslation({ x: nx, y: ny, z: nz }, true);
+        this.prevPhysicsPos.set(nx, ny, nz);
+        this.yawRad = this.remoteTargetYaw;
+        this.yawRate = 0;
+        this.supportGroundY = ny - this.spec.chassisRideHeight;
+        this.visualGroundY = this.supportGroundY;
+      } else {
+        const alpha = 1 - Math.exp(-16 * fixedDt);
+        nx = pos.x + (this.remoteTargetPos.x - pos.x) * alpha;
+        ny = pos.y + (this.remoteTargetPos.y - pos.y) * alpha;
+        nz = pos.z + (this.remoteTargetPos.z - pos.z) * alpha;
+        const prevYaw = this.yawRad;
+        this.yawRad = dampAngleRadians(this.yawRad, this.remoteTargetYaw, 14, fixedDt);
+        this.yawRate = fixedDt > 0 ? wrapAngleRadians(this.yawRad - prevYaw) / fixedDt : 0;
+        this.supportGroundY = ny - this.spec.chassisRideHeight;
+      }
+      this.physicsBody.rigidBody.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
+      this.turretYawDeg = radToDeg(
+        dampAngleRadians(
+          (this.turretYawDeg * Math.PI) / 180,
+          (this.remoteTargetTraverse * Math.PI) / 180,
+          14,
+          fixedDt,
+        ),
+      );
+      this.turretPitchDeg = damp(this.turretPitchDeg, this.remoteTargetElevation, 14, fixedDt);
+      return;
+    }
+
+    const pos = this.physicsBody.rigidBody.translation();
+    const vel = this.physicsBody.rigidBody.linvel();
+    this.prevPhysicsPos.set(pos.x, pos.y, pos.z);
+
+    // Sample ground support height and slope around hull footprint.
+    const rayY = pos.y + 0.85;
+    const centerHit = this.physicsWorld.castRay(
+      { x: pos.x, y: rayY, z: pos.z },
+      { x: 0, y: -1, z: 0 },
+      3.5,
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+    const frontX = pos.x - Math.sin(this.yawRad) * 1.2;
+    const frontZ = pos.z - Math.cos(this.yawRad) * 1.2;
+    const rearX = pos.x + Math.sin(this.yawRad) * 1.2;
+    const rearZ = pos.z + Math.cos(this.yawRad) * 1.2;
+    const frontHit = this.physicsWorld.castRay(
+      { x: frontX, y: rayY, z: frontZ },
+      { x: 0, y: -1, z: 0 },
+      3.5,
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+    const rearHit = this.physicsWorld.castRay(
+      { x: rearX, y: rayY, z: rearZ },
+      { x: 0, y: -1, z: 0 },
+      3.5,
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+
+    const hits = [centerHit, frontHit, rearHit].filter(
+      (h): h is NonNullable<typeof h> => h !== null && h.normal.y >= 0.5,
+    );
+    if (hits.length > 0) {
+      const avgY = hits.reduce((sum, h) => sum + h.point.y, 0) / hits.length;
+      this.supportGroundY = damp(this.supportGroundY, avgY, 14, fixedDt);
+    }
+
+    const frontY = frontHit && frontHit.normal.y >= 0.5 ? frontHit.point.y : this.supportGroundY;
+    const rearY = rearHit && rearHit.normal.y >= 0.5 ? rearHit.point.y : this.supportGroundY;
+    this.terrainPitchDeg = damp(
+      this.terrainPitchDeg,
+      clamp(radToDeg(Math.atan2(frontY - rearY, 2.4)), -10, 10),
+      8,
+      fixedDt,
+    );
+
+    const contact = this.awareness;
+    const player = this.getPlayerPosition(pos);
+    if (contact.step(fixedDt, this.physicsWorld, this.physicsBody.rigidBody, this.yawRad, player)) {
+      this.onAttack?.(contact, this.physicsBody.rigidBody);
+    }
+    this.turretYawDeg = radToDeg(contact.yaw);
+    this.turretPitchDeg = radToDeg(contact.pitch);
+
+    // The small runner must close to contact range. Other units keep their
+    // patrol route and brace in place during the visible attack windup.
+    let wishX = 0;
+    let wishZ = 0;
+    this.yawRate = 0;
+    const hold = contact.state === 'charging' || contact.state === 'search';
+    if (this.spec.id === 'mine' && contact.state === 'tracking' && player) {
+      const { x, z } = contact.direction;
+      const prevYaw = this.yawRad;
+      this.yawRad = dampAngleRadians(prevYaw, Math.atan2(-x, -z), 5, fixedDt);
+      this.yawRate = wrapAngleRadians(this.yawRad - prevYaw) / fixedDt;
+      if (Math.hypot(player.x - pos.x, player.z - pos.z) > 2.45) {
+        wishX = x * this.spec.patrolSpeedMps;
+        wishZ = z * this.spec.patrolSpeedMps;
+      }
+    } else if (!hold && this.patrolPoints.length > 1) {
+      if (this.waitTimer > 0) {
+        this.waitTimer = Math.max(0, this.waitTimer - fixedDt);
+      } else {
+        const target = this.patrolPoints[this.waypointIndex]!;
+        const dx = target.x - pos.x;
+        const dz = target.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1.3) {
+          this.waypointIndex = (this.waypointIndex + 1) % this.patrolPoints.length;
+          this.waitTimer = 0.9;
+        } else {
+          wishX = (dx / dist) * this.spec.patrolSpeedMps;
+          wishZ = (dz / dist) * this.spec.patrolSpeedMps;
+          const desiredYaw = Math.atan2(-wishX, -wishZ);
+          const prevYaw = this.yawRad;
+          this.yawRad = dampAngleRadians(this.yawRad, desiredYaw, 3.2, fixedDt);
+          this.yawRate = fixedDt > 0 ? wrapAngleRadians(this.yawRad - prevYaw) / fixedDt : 0;
+        }
+      }
+    }
+
+    const blend = 1 - Math.exp(-8 * fixedDt);
+    this.velocityX = vel.x + (wishX - vel.x) * blend;
+    this.velocityZ = vel.z + (wishZ - vel.z) * blend;
+
+    const targetBodyY = this.supportGroundY + this.spec.chassisRideHeight;
+    const heightErr = targetBodyY - pos.y;
+    const springVelY =
+      clamp(heightErr * 12.0, -4.5, 6.5) + Math.abs(ENGINE_CONFIG.gravity.y) * fixedDt;
+
+    this.physicsBody.rigidBody.setLinvel(
+      { x: this.velocityX, y: hits.length > 0 ? springVelY : vel.y, z: this.velocityZ },
+      true,
+    );
+  }
+
+  update(dt: number, interpolationAlpha: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.updateFinish(dt);
+    if (this.collapse) {
+      this.updateWreck(this.collapse, dt);
+      return;
+    }
+
+    const pos = this.physicsBody.rigidBody.translation();
+    this.currPhysicsPos.set(pos.x, pos.y, pos.z);
+    this.interpolatedPos.lerpVectors(this.prevPhysicsPos, this.currPhysicsPos, interpolationAlpha);
+
+    this.visualGroundY = damp(this.visualGroundY, this.supportGroundY, 18, dt);
+    this.object3D.position.set(this.interpolatedPos.x, this.visualGroundY, this.interpolatedPos.z);
+    this.object3D.rotation.y = this.yawRad;
+    this.object3D.updateMatrixWorld(true);
+
+    const chassisCompression = clamp(
+      this.interpolatedPos.y - this.spec.chassisRideHeight - this.visualGroundY,
+      -0.22,
+      0.22,
+    );
+
+    const f = this.flinch;
+    const step = Math.min(dt, 1 / 30);
+    f.pitchSpeed -= (f.pitch * 150 + f.pitchSpeed * 11) * step;
+    f.rollSpeed -= (f.roll * 150 + f.rollSpeed * 11) * step;
+    f.pitch += f.pitchSpeed * step;
+    f.roll += f.rollSpeed * step;
+
+    this.locomotion.update(this.rig, {
+      dt,
+      rootPosition: this.object3D.position,
+      yawRad: this.yawRad,
+      velocityX: this.velocityX,
+      velocityZ: this.velocityZ,
+      yawRateRadPerSec: this.yawRate,
+      terrainPitchDeg: this.terrainPitchDeg + f.pitch,
+      terrainRollDeg: this.terrainRollDeg + f.roll,
+      chassisOffsetY: chassisCompression,
+    });
+
+    // The sensor shifts from amber to red as an attack charges.
+    this.finish.uniforms.uAlert.value = this.remoteControlled
+      ? this.remoteAlert
+      : this.awareness.state === 'patrol'
+        ? 0
+        : 0.4 + 0.6 * this.awareness.charge;
+    this.rig.setTurret(this.turretYawDeg, this.turretPitchDeg);
+  }
+
+  private updateFinish(dt: number): void {
+    const u = this.finish.uniforms;
+    u.uTime.value = (u.uTime.value + dt) % 3600;
+    u.uGround.value = this.visualGroundY;
+    u.uFlash.value *= Math.exp(-11 * dt);
+    if (this.collapse) return;
+    const hurt = 1 - this.integrityRatio;
+    u.uChar.value = damp(u.uChar.value, hurt * 0.62, 5, dt);
+    u.uEmber.value = damp(u.uEmber.value, hurt > 0.3 ? hurt * 0.5 : 0, 3, dt);
+    // A healthy reactor breathes; a damaged one drops out now and then.
+    const t = u.uTime.value;
+    const breath = 0.94 + 0.08 * Math.sin(t * 2.1 + this.initialSpawn.x);
+    const fault = hurt > 0.45 && Math.sin(t * 17) * Math.sin(t * 5.3) > 0.55 ? 0.25 : 1;
+    u.uPower.value = breath * fault;
+  }
+
+  private updateWreck(collapse: LegionCollapse, dt: number): void {
+    this.wreckAge += dt;
+    const wasAirborne = !collapse.landed;
+    collapse.update(dt);
+    if (wasAirborne && collapse.landed) {
+      const body = this.physicsBody.rigidBody;
+      const p = body.translation();
+      body.setTranslation({ x: p.x, y: this.visualGroundY + collapse.restHeight, z: p.z }, false);
+      this.onCrash?.();
+    }
+    const u = this.finish.uniforms;
+    u.uPower.value = collapse.power;
+    u.uChar.value = damp(u.uChar.value, 0.96, 2.4, dt);
+    // Glows hard for half a minute, then keeps a faint bed of embers.
+    u.uEmber.value = Math.min(1, this.wreckAge * 3) * (0.13 + 0.87 * Math.exp(-this.wreckAge / 14));
+  }
+
+  private sampleGround(x: number, z: number) {
+    const hit = this.physicsWorld.castRay(
+      { x, y: this.visualGroundY + 1.6, z },
+      { x: 0, y: -1, z: 0 },
+      5,
+      { solid: true, filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER },
+    );
+    return hit
+      ? {
+          point: new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z),
+          normal: new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z),
+        }
+      : {
+          point: new THREE.Vector3(x, this.visualGroundY, z),
+          normal: new THREE.Vector3(0, 1, 0),
+        };
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.awareness.reset();
+    this.onAttack = undefined;
+    this.finish.dispose();
+    this.physicsWorld.removeRigidBody(this.physicsBody.rigidBody);
+    this.object3D.parent?.remove(this.object3D);
+  }
+}

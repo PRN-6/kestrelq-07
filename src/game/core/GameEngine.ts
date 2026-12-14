@@ -1,0 +1,1365 @@
+import * as THREE from 'three';
+import { ENGINE_CONFIG } from '@/config/engineConfig';
+import { AudioManager } from '@/game/audio/AudioManager';
+import { MechMovementAudio } from '@/game/audio/MechMovementAudio';
+import { CameraController } from '@/game/camera/CameraController';
+import { AssetManager } from '@/game/core/AssetManager';
+import { EventBus } from '@/game/core/EventBus';
+import { GameLoop } from '@/game/core/GameLoop';
+import type { Time } from '@/game/core/Time';
+import { DebugTelemetry } from '@/game/debug/DebugTelemetry';
+import { EnemyRegistry } from '@/game/entities/enemies/EnemyRegistry';
+import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
+import {
+  LEGION_CATALOG,
+  LEGION_UNIT_IDS,
+  type LegionUnitId,
+} from '@/game/entities/enemies/LegionCatalog';
+import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
+import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
+import { LegionRig } from '@/game/entities/enemies/LegionRig';
+import { Cockpit } from '@/game/entities/mech/Cockpit';
+import { isKestrel, KestrelModels, unitName } from '@/game/entities/mech/KestrelRig';
+import { InspectionStage } from '@/game/rendering/InspectionStage';
+import { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
+import { InputManager } from '@/game/input/InputManager';
+import { RemotePilot } from '@/game/net/RemotePilot';
+import type { Room, RoomEnd } from '@/game/net/Room';
+import { enterRoom, openRoom } from '@/game/net/roomService';
+import type { GameMessage, MechId, UnitState } from '@/game/net/messages';
+import { PhysicsDebugRenderer } from '@/game/physics/PhysicsDebugRenderer';
+import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { Lighting } from '@/game/rendering/Lighting';
+import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { PostProcessing } from '@/game/rendering/PostProcessing';
+import { QualityManager } from '@/game/rendering/QualityManager';
+import { Renderer } from '@/game/rendering/Renderer';
+import { ShaderRegistry } from '@/game/shaders/ShaderRegistry';
+import { GSAPTimelineRegistry } from '@/game/systems/animation/GSAPTimelineRegistry';
+import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
+import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
+import { INITIAL_DEFENSE } from '@/game/systems/combat/EnemyAttacks';
+import { SandboxEnvironment } from '@/game/world/environments/SandboxEnvironment';
+import { SandboxTerrain } from '@/game/world/terrain/SandboxTerrain';
+import type {
+  CameraMode,
+  CombatStatusInfo,
+  CombatTargetInfo,
+  CoopRoomState,
+  EngineErrorInfo,
+  EngineEventMap,
+  GamePhase,
+  QualityPresetName,
+  RoomPlayerStatus,
+  Vector3Snapshot,
+} from '@/types/engine';
+import { createLogger } from '@/utils/logger';
+
+export interface EngineSettingsPayload {
+  readonly qualityPreset: QualityPresetName;
+  readonly resolutionScale: number;
+  readonly exposure: number;
+  readonly shadowsEnabled: boolean;
+  readonly postProcessingEnabled: boolean;
+  readonly physicsDebug: boolean;
+  readonly mouseSensitivity: number;
+  readonly invertY: boolean;
+  readonly fov: number;
+  readonly masterVolume: number;
+  readonly sfxVolume: number;
+  readonly ambienceVolume: number;
+  readonly uiVolume: number;
+  readonly muted: boolean;
+}
+
+export class GameEngine {
+  readonly events = new EventBus<EngineEventMap>();
+  private readonly logger = createLogger('GameEngine');
+
+  private container: HTMLElement;
+  private phase: GamePhase = 'booting';
+  private previousPhaseBeforeSettings: GamePhase = 'menu';
+
+  private scene: THREE.Scene | null = null;
+  private renderer: Renderer | null = null;
+  private lighting: Lighting | null = null;
+  private postProcessing: PostProcessing | null = null;
+  private qualityManager: QualityManager | null = null;
+  private shaderRegistry: ShaderRegistry | null = null;
+  private assetManager: AssetManager | null = null;
+  private physicsWorld: PhysicsWorld | null = null;
+  private physicsDebugRenderer: PhysicsDebugRenderer | null = null;
+  private inputManager: InputManager | null = null;
+  private cameraController: CameraController | null = null;
+  private audioManager: AudioManager | null = null;
+  private movementAudio: MechMovementAudio | null = null;
+  private gsapRegistry: GSAPTimelineRegistry | null = null;
+  private telemetry: DebugTelemetry | null = null;
+
+  private terrain: SandboxTerrain | null = null;
+  private environment: SandboxEnvironment | null = null;
+  inspection: InspectionStage | null = null;
+  private artillerySystem: ArtillerySystem | null = null;
+  private engagement: EngagementSystem | null = null;
+  private targetScanTimer = 0;
+  private lastTargetKey = '';
+  private readonly hangarFinishes: LegionFinish[] = [];
+  private playerMech: PlayerMechProxy | null = null;
+  private playerModels: KestrelModels | null = null;
+  private cockpit: Cockpit | null = null;
+  private enemyRegistry: EnemyRegistry | null = null;
+  private readonly enemyUnits: EnemyUnit[] = [];
+  private gameLoop: GameLoop | null = null;
+
+  private room: Room | null = null;
+  private roomCode: string | null = null;
+  private roomClosedReason: string | null = null;
+  private roomUnsubscribers: (() => void)[] = [];
+  private readonly remotePilots = new Map<number, RemotePilot>();
+  private inCoopBattle = false;
+  private battle = 0;
+  private legionTick = 0;
+  private lastRemoteLegionTick = -1;
+  private stateSendAccum = 0;
+  private legionSendAccum = 0;
+  private hullSyncAccum = 0;
+  private beforeUnloadHandler: (() => void) | null = null;
+
+  private resizeObserver: ResizeObserver | null = null;
+  private windowResizeHandler: (() => void) | null = null;
+
+  private settings: EngineSettingsPayload;
+  private initialized = false;
+  private disposed = false;
+
+  constructor(container: HTMLElement, initialSettings: EngineSettingsPayload) {
+    this.container = container;
+    this.settings = { ...initialSettings };
+  }
+
+  get currentPhase(): GamePhase {
+    return this.phase;
+  }
+
+  get playerDefense() {
+    return this.engagement?.incoming.status ?? INITIAL_DEFENSE;
+  }
+
+  get combatStatus(): CombatStatusInfo {
+    return this.engagement?.status ?? { hostilesRemaining: 0, hostilesTotal: 0 };
+  }
+
+  get roomState(): CoopRoomState {
+    const players: RoomPlayerStatus[] = (this.room?.players ?? []).map((p) => {
+      if (p.id === this.room?.selfId) {
+        const hull = this.engagement?.incoming.status.hull ?? 100;
+        return { ...p, hull, down: hull <= 0 };
+      }
+      const remote = this.remotePilots.get(p.id);
+      const hull = remote ? remote.currentHull : 100;
+      return { ...p, hull, down: hull <= 0 };
+    });
+    return {
+      active: this.room !== null && this.room.isOpen,
+      code: this.roomCode,
+      isHost: this.room?.isHost ?? false,
+      selfId: this.room?.selfId ?? -1,
+      inBattle: this.inCoopBattle,
+      players,
+      closedReason: this.roomClosedReason,
+    };
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  async initialize(): Promise<void> {
+    if (this.initialized || this.disposed) {
+      return;
+    }
+
+    try {
+      this.transitionPhase('loading');
+      this.emitLoadingProgress(0.08, 'CORE', 'Allocating WebGL2 rendering pipeline');
+
+      this.shaderRegistry = new ShaderRegistry();
+      this.scene = new THREE.Scene();
+
+      this.renderer = new Renderer(
+        this.container,
+        () => this.handleContextLost(),
+        () => this.handleContextRestored(),
+      );
+
+      this.emitLoadingProgress(0.24, 'ASSETS', 'Configuring GLTF / Draco / Meshopt / KTX2 loaders');
+      this.assetManager = new AssetManager();
+      this.assetManager.attachRenderer(this.renderer.instance);
+
+      this.emitLoadingProgress(0.42, 'PHYSICS', 'Initializing Rapier3D deterministic physics WASM');
+      const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
+
+      // Guard against unmount during async WASM initialization (React StrictMode / HMR).
+      if (this.disposed) {
+        physics.dispose();
+        return;
+      }
+      this.physicsWorld = physics;
+
+      this.emitLoadingProgress(
+        0.6,
+        'LIGHTING',
+        'Building atmospheric lighting and post-processing',
+      );
+      this.lighting = new Lighting(this.scene, this.shaderRegistry);
+      this.cameraController = new CameraController(
+        Math.max(1, this.renderer.width) / Math.max(1, this.renderer.height),
+        this.renderer.canvas,
+      );
+      this.cameraController.camera.layers.enable(GROUND_COVER_LAYER);
+      this.postProcessing = new PostProcessing(
+        this.renderer,
+        this.scene,
+        this.cameraController.camera,
+      );
+      this.qualityManager = new QualityManager();
+
+      this.emitLoadingProgress(0.76, 'INPUT', 'Registering input, audio, and debug telemetry');
+      this.inputManager = new InputManager(this.renderer.canvas, undefined, (locked) => {
+        this.events.emit('pointerLock:changed', { locked });
+      });
+      this.audioManager = new AudioManager();
+      this.movementAudio = new MechMovementAudio(this.audioManager);
+      this.gsapRegistry = new GSAPTimelineRegistry();
+      this.physicsDebugRenderer = new PhysicsDebugRenderer(this.scene);
+      this.telemetry = new DebugTelemetry();
+      this.enemyRegistry = new EnemyRegistry();
+
+      this.emitLoadingProgress(0.84, 'HANGAR', 'Loading ' + unitName + ' and Legion combat assets');
+      const [models, cabin, ...legionGltfs] = await Promise.all([
+        KestrelModels.load(this.assetManager),
+        Cockpit.load(this.assetManager),
+        ...LEGION_UNIT_IDS.map((id) => this.assetManager!.loadGLTF(LEGION_CATALOG[id].url)),
+      ]);
+      if (this.disposed) return;
+      this.playerModels = models;
+
+      const legionScenes = {} as Record<LegionUnitId, THREE.Group>;
+      const inspectionLegionRigs: Partial<Record<LegionUnitId, LegionRig>> = {};
+      LEGION_UNIT_IDS.forEach((id, idx) => {
+        const loadedScene = legionGltfs[idx]!.scene;
+        legionScenes[id] = loadedScene;
+        const rig = new LegionRig(loadedScene.clone());
+        this.hangarFinishes.push(new LegionFinish(rig.meshes));
+        inspectionLegionRigs[id] = rig;
+      });
+
+      this.emitLoadingProgress(0.94, 'SANDBOX', 'Preparing inspection stage and Legion squad');
+      this.inspection = new InspectionStage(
+        this.renderer,
+        models.duplicate(),
+        inspectionLegionRigs,
+      );
+      this.scene.environment = this.inspection.environment;
+      this.scene.environmentIntensity = 0.42;
+      this.terrain = new SandboxTerrain(this.scene, this.physicsWorld);
+      this.environment = new SandboxEnvironment(this.scene, this.physicsWorld, this.terrain);
+      this.artillerySystem = new ArtillerySystem(this.scene, this.physicsWorld);
+      this.engagement = new EngagementSystem(
+        this.scene,
+        this.physicsWorld,
+        this.artillerySystem.effects,
+        this.lighting.sunDirection,
+        {
+          onHit: (hit) => this.events.emit('combat:hit', hit),
+          onStatus: (status) => this.events.emit('combat:status', status),
+          onUnitDamaged: ({ unitIndex, by, amount, remaining, push, direct }) => {
+            if (this.inCoopBattle && this.room?.isHost) {
+              this.room.send({
+                t: 'hit',
+                battle: this.battle,
+                unit: unitIndex,
+                by,
+                amount: Math.min(100, amount),
+                remaining,
+                push: [push.x, push.y, push.z],
+                direct,
+              });
+            }
+          },
+          onDefense: (status) => {
+            if (status.hull === 0) this.movementAudio?.stopContinuous();
+            this.events.emit('combat:defense', status);
+            if (this.inCoopBattle) this.publishRoomState();
+          },
+          onIncomingImpact: (at, damage) => {
+            if (damage > 0) this.cameraController?.addShake(0.045 + damage * 0.006);
+            this.movementAudio?.playShellImpact(this.distanceToPlayer(at), 1.32);
+          },
+          onPulseLaunched: (origin, direction, reach, source) => {
+            if (!this.inCoopBattle || !this.room?.isHost) return;
+            const unitIndex = this.engagement?.indexOfBody(source) ?? -1;
+            if (unitIndex < 0) return;
+            this.room.send({
+              t: 'pulse',
+              battle: this.battle,
+              unit: unitIndex,
+              p: origin.toArray(),
+              d: direction.toArray(),
+              reach,
+            });
+          },
+          onRemoteHurt: (seatId, damage, point) => {
+            if (this.inCoopBattle && this.room?.isHost) {
+              this.room.sendTo(seatId, {
+                t: 'hurt',
+                battle: this.battle,
+                amount: Math.min(100, Math.round(damage)),
+              });
+            }
+            this.movementAudio?.playShellImpact(this.distanceToPlayer(point), 1.32);
+          },
+          onRespawn: () => {
+            // Only the player returns. Destroyed enemies stay down.
+            this.inputManager?.resetAllInputs();
+            this.playerMech?.resetToSpawn(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
+            this.cameraController?.resetView();
+            this.publishTarget(null);
+          },
+          onDestroyed: (at) => this.playBlastAt(at, 0.72),
+          onCrash: (at, massKg) => {
+            this.terrain?.plantPoolRipple(at.x, at.z, 1.4);
+            this.movementAudio?.playWreckCrash(this.distanceToPlayer(at), massKg);
+          },
+        },
+      );
+      this.artillerySystem.onLocalShot = (origin, direction, velocity) => {
+        if (this.inCoopBattle && this.room) {
+          this.room.send({
+            t: 'fire',
+            battle: this.battle,
+            p: origin.toArray(),
+            d: direction.toArray(),
+            v: [velocity.x, velocity.y, velocity.z],
+          });
+        }
+      };
+      this.artillerySystem.onImpact = (impact) => {
+        const { point } = impact;
+        if (!this.inCoopBattle || this.room?.isHost) {
+          this.engagement?.resolveImpact(impact);
+        }
+        this.terrain?.plantPoolRipple(point.x, point.z, 1.4);
+        this.movementAudio?.playShellImpact(this.distanceToPlayer(point));
+      };
+      this.playerMech = new PlayerMechProxy(
+        this.scene,
+        this.physicsWorld,
+        this.inputManager,
+        this.cameraController,
+        models,
+        (contact) => this.terrain?.plant(contact),
+        this.movementAudio,
+        this.artillerySystem,
+      );
+      this.artillerySystem.setExcludeBody(this.playerMech.getExcludeRigidBody());
+      this.engagement.incoming.setLocalBodyHandle(this.playerMech.getExcludeRigidBody()?.handle);
+      this.engagement.incoming.setRemoteHitResolver((handle) => {
+        for (const [seatId, remote] of this.remotePilots) {
+          if (remote.ownsBody(handle)) return seatId;
+        }
+        return null;
+      });
+
+      this.spawnLegionSquadron(legionScenes);
+
+      this.cameraController.setTarget(this.playerMech);
+      this.cockpit = new Cockpit(cabin, {
+        scene: this.scene,
+        camera: this.cameraController.camera,
+        view: this.cameraController.cockpitMode,
+        mech: this.playerMech,
+        enemies: this.enemyRegistry,
+        input: this.inputManager,
+        physics: this.physicsWorld,
+        events: this.events,
+      });
+      this.applySettings(this.settings);
+
+      this.setupResizeListeners();
+
+      this.gameLoop = new GameLoop(
+        {
+          onFixedUpdate: (fixedDt) => this.fixedUpdate(fixedDt),
+          onUpdate: (time) => this.update(time),
+          onRender: (time) => this.render(time),
+        },
+        ENGINE_CONFIG.fixedTimeStepSeconds,
+        ENGINE_CONFIG.maxFixedSubSteps,
+      );
+
+      this.initialized = true;
+      this.gameLoop.start();
+      this.gameLoop.setPaused(true);
+
+      this.emitLoadingProgress(1.0, 'READY', 'All combat foundation subsystems nominal');
+      this.transitionPhase('menu');
+      this.logger.info('GameEngine initialized cleanly.');
+    } catch (err) {
+      if (this.disposed) return;
+      const errorInfo: EngineErrorInfo = {
+        code: 'ENGINE_INIT_FAILED',
+        message: 'Failed to initialize 3D game engine subsystems.',
+        details: err instanceof Error ? (err.stack ?? err.message) : String(err),
+      };
+      this.logger.error(errorInfo.message, err);
+      this.transitionPhase('error');
+      this.events.emit('engine:error', errorInfo);
+    }
+  }
+
+  async createRoom(name: string): Promise<string> {
+    if (!this.initialized || this.disposed) {
+      throw new Error('Engine not ready');
+    }
+    this.leaveRoom();
+    this.roomClosedReason = null;
+    const mech: MechId = isKestrel ? 'q07' : 'm1a4';
+    const { room, code } = await openRoom(name, mech, () => this.inCoopBattle);
+    if (this.disposed) {
+      room.leave();
+      throw new Error('Engine disposed');
+    }
+    this.attachRoom(room, code);
+    return code;
+  }
+
+  async joinRoom(code: string, name: string, signal?: AbortSignal): Promise<void> {
+    if (!this.initialized || this.disposed) {
+      throw new Error('Engine not ready');
+    }
+    this.leaveRoom();
+    this.roomClosedReason = null;
+    const normalized = code.trim().toUpperCase();
+    const mech: MechId = isKestrel ? 'q07' : 'm1a4';
+    const fallbackController = signal ? null : new AbortController();
+    const room = await enterRoom(normalized, name, mech, signal ?? fallbackController!.signal);
+    if (this.disposed) {
+      room.leave();
+      throw new Error('Engine disposed');
+    }
+    this.attachRoom(room, normalized);
+  }
+
+  deployRoom(): void {
+    if (!this.initialized || this.disposed || !this.room?.isHost || this.inCoopBattle) {
+      return;
+    }
+    this.battle += 1;
+    this.enterCoopBattle(this.battle, false);
+    this.room.send({ t: 'start', battle: this.battle });
+  }
+
+  leaveRoom(): void {
+    if (!this.room && !this.inCoopBattle) {
+      if (this.roomClosedReason !== null) {
+        this.roomClosedReason = null;
+        this.publishRoomState();
+      }
+      return;
+    }
+    const hadRoom = this.room !== null;
+    const wasInBattle = this.inCoopBattle;
+    this.teardownRoom(true);
+    this.roomClosedReason = null;
+    this.publishRoomState();
+    if ((hadRoom || wasInBattle) && this.phase !== 'menu' && this.phase !== 'booting') {
+      this.returnToMainMenu();
+    }
+  }
+
+  clearRoomNotice(): void {
+    if (this.roomClosedReason !== null) {
+      this.roomClosedReason = null;
+      this.publishRoomState();
+    }
+  }
+
+  enterSandbox(): void {
+    if (!this.initialized || this.disposed) {
+      return;
+    }
+    if (this.room && !this.inCoopBattle) {
+      if (this.room.isHost) {
+        this.deployRoom();
+      }
+      return;
+    }
+    this.applyWorldReset(0);
+    this.resume();
+  }
+
+  pause(): void {
+    if (!this.initialized || this.disposed || this.phase !== 'playing') {
+      return;
+    }
+    if (!this.inCoopBattle) {
+      this.gameLoop?.setPaused(true);
+      this.gsapRegistry?.pauseAll();
+    }
+    this.inputManager?.setGameplayEnabled(false);
+    this.cameraController?.setOrbitInteractionEnabled(false);
+    this.movementAudio?.stopContinuous();
+    this.audioManager?.stopLooping();
+    this.transitionPhase('paused');
+  }
+
+  resume(): void {
+    if (!this.initialized || this.disposed) {
+      return;
+    }
+    this.gameLoop?.setPaused(false);
+    this.inputManager?.setGameplayEnabled(true);
+    if (this.cameraController?.activeMode === 'debug-orbit') {
+      this.cameraController.setOrbitInteractionEnabled(true);
+    }
+    this.gsapRegistry?.resumeAll();
+    this.transitionPhase('playing');
+  }
+
+  openSettings(): void {
+    if (!this.initialized || this.disposed) {
+      return;
+    }
+    if (this.phase !== 'settings') {
+      this.previousPhaseBeforeSettings = this.phase === 'playing' ? 'paused' : this.phase;
+    }
+    if (!this.inCoopBattle) {
+      this.gameLoop?.setPaused(true);
+    }
+    this.inputManager?.setGameplayEnabled(false);
+    this.movementAudio?.stopContinuous();
+    this.audioManager?.stopLooping();
+    this.transitionPhase('settings');
+  }
+
+  closeSettings(): void {
+    if (!this.initialized || this.disposed || this.phase !== 'settings') {
+      return;
+    }
+    const target = this.previousPhaseBeforeSettings;
+    if (target === 'paused') {
+      this.transitionPhase('paused');
+    } else {
+      this.transitionPhase('menu');
+    }
+  }
+
+  returnToMainMenu(): void {
+    if (!this.initialized || this.disposed) {
+      return;
+    }
+    if (this.room) {
+      this.teardownRoom(true);
+      this.roomClosedReason = null;
+      this.publishRoomState();
+    } else if (this.inCoopBattle) {
+      this.teardownCoopBattle();
+      this.publishRoomState();
+    }
+    this.gameLoop?.setPaused(true);
+    this.inputManager?.setGameplayEnabled(false);
+    this.movementAudio?.stopContinuous();
+    this.audioManager?.stopLooping();
+    this.setCameraMode('third-person');
+    this.applyWorldReset(0);
+    this.transitionPhase('menu');
+  }
+
+  resetSandbox(): void {
+    if (!this.initialized || this.disposed) {
+      return;
+    }
+    if (this.inCoopBattle && this.room && !this.room.isHost) {
+      return;
+    }
+    this.applyWorldReset(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
+    if (this.inCoopBattle && this.room?.isHost) {
+      this.battle += 1;
+      this.legionTick = 0;
+      this.room.send({ t: 'reset', battle: this.battle });
+    }
+  }
+
+  private applyWorldReset(seat: number): void {
+    this.playerMech?.resetToSpawn(seat);
+    this.artillerySystem?.reset();
+    this.environment?.resetDynamicProps();
+    this.terrain?.reset();
+    for (const enemy of this.enemyUnits) {
+      enemy.resetToSpawn();
+    }
+    for (const remote of this.remotePilots.values()) {
+      remote.reset();
+    }
+    this.engagement?.reset();
+    this.publishTarget(null);
+    this.cameraController?.resetView();
+    this.gameLoop?.time.reset();
+    this.events.emit('sandbox:reset', { timestamp: Date.now() });
+    if (this.inCoopBattle) this.publishRoomState();
+  }
+
+  requestPointerLock(): void {
+    if (this.phase === 'playing' && this.cameraController?.activeMode !== 'debug-orbit') {
+      this.inputManager?.requestPointerLock();
+    }
+  }
+
+  setCameraMode(mode: CameraMode): void {
+    if (!this.cameraController) {
+      return;
+    }
+    this.cameraController.setMode(mode, this.inputManager ?? undefined);
+    this.inputManager?.setAutoPointerLockOnClick(mode !== 'debug-orbit');
+    this.events.emit('camera:modeChanged', { mode });
+  }
+
+  toggleCameraMode(): void {
+    if (!this.cameraController) {
+      return;
+    }
+    const next: CameraMode =
+      this.cameraController.activeMode === 'third-person' ? 'debug-orbit' : 'third-person';
+    this.setCameraMode(next);
+  }
+
+  /** Climbs into the pilot's seat, or back out to the follow camera. */
+  toggleCockpit(): void {
+    const inside = this.cameraController?.activeMode === 'cockpit';
+    this.setCameraMode(inside ? 'third-person' : 'cockpit');
+  }
+
+  applySettings(next: EngineSettingsPayload): void {
+    this.settings = { ...next };
+    this.terrain?.grass.setQuality(next.qualityPreset);
+
+    if (
+      this.qualityManager &&
+      this.renderer &&
+      this.lighting &&
+      this.postProcessing &&
+      this.cameraController
+    ) {
+      this.qualityManager.applySettings(
+        next.qualityPreset,
+        {
+          resolutionScale: next.resolutionScale,
+          shadowsEnabled: next.shadowsEnabled,
+          postProcessingEnabled: next.postProcessingEnabled,
+          exposure: next.exposure,
+        },
+        {
+          renderer: this.renderer,
+          lighting: this.lighting,
+          postProcessing: this.postProcessing,
+          camera: this.cameraController.camera,
+        },
+      );
+      this.cameraController.setBaseFov(next.fov);
+    }
+
+    this.physicsDebugRenderer?.setEnabled(next.physicsDebug);
+    this.audioManager?.setVolumes({
+      masterVolume: next.masterVolume,
+      sfxVolume: next.sfxVolume,
+      ambienceVolume: next.ambienceVolume,
+      uiVolume: next.uiVolume,
+      muted: next.muted,
+    });
+  }
+
+  resize(width: number, height: number): void {
+    if (this.disposed || !this.renderer || !this.cameraController || !this.postProcessing) {
+      return;
+    }
+    const safeW = Math.max(1, Math.floor(width));
+    const safeH = Math.max(1, Math.floor(height));
+    this.renderer.setSize(safeW, safeH);
+    this.cameraController.setAspect(safeW, safeH);
+    this.postProcessing.setSize(safeW, safeH, this.renderer.effectivePixelRatio);
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.teardownRoom(true);
+    this.disposed = true;
+    this.initialized = false;
+
+    this.gameLoop?.stop();
+    this.gameLoop = null;
+
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    if (this.windowResizeHandler) {
+      window.removeEventListener('resize', this.windowResizeHandler);
+      this.windowResizeHandler = null;
+    }
+
+    this.gsapRegistry?.dispose();
+    this.gsapRegistry = null;
+
+    this.inputManager?.dispose();
+    this.inputManager = null;
+
+    this.cameraController?.dispose();
+    this.cameraController = null;
+
+    this.inspection?.dispose();
+    this.inspection = null;
+    for (const finish of this.hangarFinishes) finish.dispose();
+    this.hangarFinishes.length = 0;
+    this.engagement?.dispose();
+    this.engagement = null;
+    this.artillerySystem?.dispose();
+    this.artillerySystem = null;
+    this.cockpit?.dispose();
+    this.cockpit = null;
+    this.playerMech?.dispose();
+    this.playerMech = null;
+
+    this.enemyRegistry?.clear();
+    this.enemyRegistry = null;
+    this.enemyUnits.length = 0;
+    this.playerModels = null;
+
+    this.environment?.dispose();
+    this.environment = null;
+
+    this.terrain?.dispose();
+    this.terrain = null;
+
+    this.physicsDebugRenderer?.dispose();
+    this.physicsDebugRenderer = null;
+
+    this.physicsWorld?.dispose();
+    this.physicsWorld = null;
+
+    this.postProcessing?.dispose();
+    this.postProcessing = null;
+
+    this.lighting?.dispose();
+    this.lighting = null;
+
+    this.assetManager?.dispose();
+    this.assetManager = null;
+
+    this.movementAudio?.dispose();
+    this.movementAudio = null;
+    this.audioManager?.dispose();
+    this.audioManager = null;
+
+    this.shaderRegistry?.clear();
+    this.shaderRegistry = null;
+
+    this.renderer?.dispose();
+    this.renderer = null;
+
+    this.scene?.clear();
+    this.scene = null;
+
+    this.events.clear();
+    this.logger.info('GameEngine disposed cleanly.');
+  }
+
+  private fixedUpdate(fixedDt: number): void {
+    if (!this.physicsWorld || !this.playerMech || !this.environment) {
+      return;
+    }
+    const startMs = performance.now();
+
+    const downed = Boolean(this.engagement?.incoming.disabled);
+    if (!this.inCoopBattle && downed) {
+      this.engagement?.fixedUpdate(fixedDt);
+      return;
+    }
+    if (this.inCoopBattle) {
+      this.playerMech.setDowned(downed);
+    }
+    this.playerMech.fixedUpdate(fixedDt);
+    this.artillerySystem?.fixedUpdate(fixedDt);
+    for (const enemy of this.enemyRegistry?.getAll() ?? []) {
+      enemy.fixedUpdate?.(fixedDt);
+    }
+    this.engagement?.fixedUpdate(fixedDt);
+    this.physicsWorld.step(fixedDt);
+    this.environment.fixedUpdate();
+
+    this.telemetry?.recordFixedStepDuration(performance.now() - startMs);
+  }
+
+  private update(time: Time): void {
+    if (!this.inputManager || !this.cameraController || !this.physicsWorld) {
+      return;
+    }
+
+    if (this.phase === 'playing') {
+      this.handleSystemHotkeys();
+    } else if (this.phase === 'paused' || this.phase === 'settings') {
+      this.handlePausedHotkeys();
+    }
+
+    const dt = time.deltaSeconds;
+    this.environment?.update(time.interpolationAlpha);
+    if (this.inCoopBattle || !this.engagement?.incoming.disabled) {
+      this.playerMech?.updatePose(dt, time.interpolationAlpha);
+    }
+    this.artillerySystem?.update(dt, time.interpolationAlpha);
+    for (const enemy of this.enemyRegistry?.getAll() ?? []) {
+      enemy.update?.(dt, time.interpolationAlpha);
+    }
+    if (this.inCoopBattle && this.room) {
+      this.stepCoopSync(dt);
+    }
+    this.engagement?.update(dt);
+    if (this.playerMech) this.terrain?.update(this.playerMech.object3D.position, dt);
+
+    this.cameraController.update(
+      dt,
+      this.inputManager,
+      this.physicsWorld,
+      this.settings.mouseSensitivity,
+      this.settings.invertY,
+    );
+
+    if (this.playerMech) {
+      const reticle = this.playerMech.syncTurretAndReticle(
+        dt,
+        this.renderer?.width ?? 1280,
+        this.renderer?.height ?? 720,
+      );
+      this.events.emit('reticle:updated', reticle);
+    }
+    this.cockpit?.update(dt, this.cameraController.activeMode === 'cockpit');
+    this.targetScanTimer -= dt;
+    if (this.engagement && this.targetScanTimer <= 0) {
+      this.targetScanTimer = 0.1;
+      this.publishTarget(this.engagement.findTarget(this.cameraController.camera));
+    }
+
+    if (this.lighting && this.playerMech) {
+      const targetPos = this.playerMech.getWorldPosition(new THREE.Vector3());
+      this.lighting.updateShadowTarget(targetPos, this.cameraController.camera.position);
+    }
+
+    this.physicsDebugRenderer?.update(this.physicsWorld);
+    this.inputManager.endFrame();
+  }
+
+  private render(time: Time): void {
+    if (!this.scene || !this.cameraController || !this.postProcessing) {
+      return;
+    }
+
+    // Also allow global F3 / Escape hotkeys when paused or in menu.
+    if (this.gameLoop?.isPaused && this.inputManager) {
+      this.handlePausedHotkeys();
+      this.inputManager.endFrame();
+    }
+
+    if (this.inspection && this.phase === 'menu') {
+      for (const finish of this.hangarFinishes) finish.uniforms.uTime.value += time.rawDeltaSeconds;
+      this.inspection.render(time.rawDeltaSeconds);
+    } else {
+      this.postProcessing.render(this.scene, this.cameraController.camera);
+      if (this.renderer && !this.gameLoop?.isPaused)
+        this.qualityManager?.trackFrame(
+          time.rawDeltaSeconds * 1000,
+          this.renderer,
+          this.postProcessing,
+        );
+    }
+    this.publishTelemetryIfDue(time);
+  }
+
+  private distanceToPlayer(at: { x: number; y: number; z: number }): number {
+    const p = this.playerMech?.getPositionSnapshot();
+    return p ? Math.hypot(at.x - p.x, at.y - p.y, at.z - p.z) : Infinity;
+  }
+
+  private playBlastAt(at: THREE.Vector3, rate: number): void {
+    this.movementAudio?.playShellImpact(this.distanceToPlayer(at), rate);
+  }
+
+  private publishTarget(target: CombatTargetInfo | null): void {
+    const key = target ? `${target.unitId}:${target.integrityRatio.toFixed(2)}` : '';
+    if (key === this.lastTargetKey) return;
+    this.lastTargetKey = key;
+    this.events.emit('combat:target', { target });
+  }
+
+  private handleSystemHotkeys(): void {
+    if (!this.inputManager) {
+      return;
+    }
+
+    if (this.inputManager.isActionPressed('pause', true)) {
+      this.pause();
+      return;
+    }
+    if (this.inputManager.isActionPressed('toggleDebug', true)) {
+      window.dispatchEvent(new CustomEvent('p86:toggle-debug'));
+    }
+    if (this.inputManager.isActionPressed('toggleCameraMode')) {
+      this.toggleCameraMode();
+    }
+    if (this.inputManager.isActionPressed('toggleCockpit')) {
+      this.toggleCockpit();
+    }
+    if (this.inputManager.isActionPressed('togglePhysicsDebug')) {
+      const next = !this.settings.physicsDebug;
+      this.settings = { ...this.settings, physicsDebug: next };
+      this.physicsDebugRenderer?.setEnabled(next);
+      this.events.emit('physicsDebug:changed', { enabled: next });
+    }
+  }
+
+  private handlePausedHotkeys(): void {
+    if (!this.inputManager) {
+      return;
+    }
+    if (this.inputManager.isActionPressed('toggleDebug', true)) {
+      window.dispatchEvent(new CustomEvent('p86:toggle-debug'));
+    }
+    if (this.phase === 'paused' && this.inputManager.isActionPressed('pause', true)) {
+      this.resume();
+    } else if (this.phase === 'settings' && this.inputManager.isActionPressed('pause', true)) {
+      this.closeSettings();
+    }
+  }
+
+  private publishTelemetryIfDue(time: Time): void {
+    if (
+      !this.telemetry ||
+      !this.renderer ||
+      !this.physicsWorld ||
+      !this.assetManager ||
+      !this.cameraController ||
+      !this.playerMech ||
+      !this.inputManager ||
+      !this.qualityManager
+    ) {
+      return;
+    }
+
+    if (!this.telemetry.shouldPublish(time.rawDeltaSeconds)) {
+      return;
+    }
+
+    const stats = this.telemetry.collectSnapshot({
+      time,
+      renderer: this.renderer,
+      physicsWorld: this.physicsWorld,
+      assetManager: this.assetManager,
+      getPlayerPosition: () => this.playerMech!.getPositionSnapshot(),
+      getPlayerSpeed: () => this.playerMech!.speedMps,
+      getQualityPreset: () => this.qualityManager!.presetName,
+      getResolutionScale: () => this.settings.resolutionScale,
+      getCameraMode: () => this.cameraController!.activeMode,
+      isPointerLocked: () => this.inputManager!.isPointerLocked,
+      getCannonReadyRatio: () => this.artillerySystem?.cooldownRatio ?? 1,
+    });
+
+    this.events.emit('stats:updated', stats);
+  }
+
+  private setupResizeListeners(): void {
+    const syncSize = (): void => {
+      const rect = this.container.getBoundingClientRect();
+      this.resize(rect.width || window.innerWidth, rect.height || window.innerHeight);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(syncSize);
+      this.resizeObserver.observe(this.container);
+    }
+
+    this.windowResizeHandler = syncSize;
+    window.addEventListener('resize', this.windowResizeHandler);
+  }
+
+  private transitionPhase(next: GamePhase): void {
+    const previous = this.phase;
+    if (previous === next) {
+      return;
+    }
+    this.phase = next;
+    this.inspection?.setActive(next === 'menu');
+    this.events.emit('phase:changed', { previous, current: next });
+  }
+
+  private emitLoadingProgress(progress: number, stage: string, detail: string): void {
+    this.events.emit('loading:progress', { progress, stage, detail });
+  }
+
+  private handleContextLost(): void {
+    this.logger.warn('WebGL context lost.');
+    this.gameLoop?.setPaused(true);
+    this.events.emit('engine:error', {
+      code: 'WEBGL_CONTEXT_LOST',
+      message: 'WebGL rendering context was lost by the browser or GPU driver.',
+    });
+  }
+
+  private handleContextRestored(): void {
+    this.logger.info('WebGL context restored.');
+    if (this.phase === 'playing') {
+      this.gameLoop?.setPaused(false);
+    }
+  }
+
+  private spawnLegionSquadron(scenes: Record<LegionUnitId, THREE.Group>): void {
+    if (!this.scene || !this.physicsWorld || !this.enemyRegistry || !this.playerMech) {
+      return;
+    }
+
+    for (const item of LEGION_DEPLOYMENTS) {
+      const entity = new EnemyUnit(
+        this.scene,
+        this.physicsWorld,
+        scenes[item.unit].clone(),
+        { ...item.cfg, spec: LEGION_CATALOG[item.unit] },
+        (from) => this.getNearestLivingPlayer(from),
+        (worldPos, massKg) => {
+          const dist = this.distanceToPlayer(worldPos);
+          this.movementAudio?.playEnemyFootstep(dist, massKg);
+          this.terrain?.plantPoolRipple(worldPos.x, worldPos.z, Math.min(1.15, massKg / 2600));
+        },
+      );
+      this.enemyUnits.push(entity);
+      this.enemyRegistry.register(entity);
+      this.engagement?.register(entity);
+    }
+  }
+
+  private getNearestLivingPlayer(from?: Vector3Snapshot): Vector3Snapshot | null {
+    const candidates: Vector3Snapshot[] = [];
+    if (this.playerMech && !this.engagement?.incoming.disabled) {
+      const body = this.playerMech.getExcludeRigidBody();
+      candidates.push(body?.translation() ?? this.playerMech.getPositionSnapshot());
+    }
+    if (this.inCoopBattle) {
+      for (const remote of this.remotePilots.values()) {
+        if (remote.isTargetable) {
+          candidates.push(remote.getPosition());
+        }
+      }
+    }
+    if (candidates.length === 0) return null;
+    if (!from || candidates.length === 1) return candidates[0]!;
+    let best = candidates[0]!;
+    let bestDistSq = Infinity;
+    for (const candidate of candidates) {
+      const dx = candidate.x - from.x;
+      const dy = candidate.y - from.y;
+      const dz = candidate.z - from.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  private attachRoom(room: Room, code: string): void {
+    this.room = room;
+    this.roomCode = code;
+    const onPageHide = () => {
+      this.room?.leave();
+    };
+    this.beforeUnloadHandler = onPageHide;
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+
+    this.roomUnsubscribers = [
+      room.events.on('players', ({ joined, left }) => {
+        if (this.inCoopBattle) {
+          for (const p of left) {
+            const remote = this.remotePilots.get(p.id);
+            if (remote) {
+              remote.dispose();
+              this.remotePilots.delete(p.id);
+            }
+            this.events.emit('room:notice', { text: `${p.name} left the squad` });
+          }
+          for (const p of joined) {
+            if (p.id !== room.selfId) {
+              this.spawnRemotePilot(p.id, p.name, p.mech);
+              this.events.emit('room:notice', { text: `${p.name} joined the squad` });
+            }
+          }
+        }
+        this.publishRoomState();
+      }),
+      room.events.on('message', ({ from, message }) => this.handleRoomMessage(from, message)),
+      room.events.on('closed', ({ reason }) => this.handleRoomClosed(reason)),
+    ];
+
+    if (!room.isHost) {
+      room.send({ t: 'ready' });
+    }
+    this.publishRoomState();
+  }
+
+  private handleRoomClosed(reason: RoomEnd): void {
+    this.teardownRoom(false);
+    this.roomClosedReason = reason;
+    this.publishRoomState();
+    if (this.phase !== 'menu' && this.phase !== 'booting') {
+      this.gameLoop?.setPaused(true);
+      this.inputManager?.setGameplayEnabled(false);
+      this.movementAudio?.stopContinuous();
+      this.audioManager?.stopLooping();
+      this.setCameraMode('third-person');
+      this.applyWorldReset(0);
+      this.transitionPhase('menu');
+    }
+  }
+
+  private teardownRoom(sendBye: boolean): void {
+    for (const off of this.roomUnsubscribers) off();
+    this.roomUnsubscribers.length = 0;
+    if (this.beforeUnloadHandler) {
+      window.removeEventListener('pagehide', this.beforeUnloadHandler);
+      window.removeEventListener('beforeunload', this.beforeUnloadHandler);
+      this.beforeUnloadHandler = null;
+    }
+    const activeRoom = this.room;
+    this.room = null;
+    this.roomCode = null;
+    if (sendBye && activeRoom?.isOpen) {
+      activeRoom.leave();
+    }
+    this.teardownCoopBattle();
+  }
+
+  private teardownCoopBattle(): void {
+    this.inCoopBattle = false;
+    this.battle = 0;
+    this.legionTick = 0;
+    this.lastRemoteLegionTick = -1;
+    this.stateSendAccum = 0;
+    this.legionSendAccum = 0;
+    this.hullSyncAccum = 0;
+    for (const remote of this.remotePilots.values()) {
+      remote.dispose();
+    }
+    this.remotePilots.clear();
+    this.engagement?.incoming.setCoop(false);
+    for (const enemy of this.enemyUnits) {
+      enemy.setRemoteControlled(false);
+    }
+  }
+
+  private enterCoopBattle(battle: number, isGuest: boolean): void {
+    this.inCoopBattle = true;
+    this.battle = battle;
+    this.legionTick = 0;
+    this.lastRemoteLegionTick = -1;
+    this.stateSendAccum = 0;
+    this.legionSendAccum = 0;
+    this.hullSyncAccum = 0;
+    this.engagement?.incoming.setCoop(true);
+    for (const enemy of this.enemyUnits) {
+      enemy.setRemoteControlled(isGuest);
+    }
+    for (const remote of this.remotePilots.values()) {
+      remote.dispose();
+    }
+    this.remotePilots.clear();
+    const selfId = this.room?.selfId ?? 0;
+    for (const p of this.room?.players ?? []) {
+      if (p.id !== selfId) {
+        this.spawnRemotePilot(p.id, p.name, p.mech);
+      }
+    }
+    this.applyWorldReset(selfId);
+    this.resume();
+    this.publishRoomState();
+  }
+
+  private spawnRemotePilot(id: number, name: string, mech: MechId): void {
+    if (!this.scene || !this.physicsWorld || !this.assetManager || !this.playerModels) return;
+    if (this.remotePilots.has(id)) return;
+    const remote = new RemotePilot(
+      { id, name, mech },
+      this.scene,
+      this.physicsWorld,
+      this.assetManager,
+      this.playerModels,
+      {
+        onPlant: (contact) => {
+          this.terrain?.plant(contact);
+          this.artillerySystem?.effects.footfall(contact, 0, 0, 0.25);
+        },
+        onFootTouchdown: (position, ev) => {
+          const dist = this.distanceToPlayer(position);
+          this.movementAudio?.playEnemyFootstep(dist, ev.mode === 'run' ? 2400 : 1400);
+        },
+      },
+    );
+    this.remotePilots.set(id, remote);
+  }
+
+  private snapshotLegionUnits(): UnitState[] {
+    return this.enemyUnits.map((unit) => unit.networkState());
+  }
+
+  private stepCoopSync(dt: number): void {
+    if (!this.room || !this.playerMech || !this.cameraController) return;
+    const now = performance.now();
+    const eye = this.cameraController.camera.position;
+    for (const remote of this.remotePilots.values()) {
+      remote.update(dt, now, eye);
+    }
+
+    this.stateSendAccum += dt;
+    if (this.stateSendAccum >= 0.05) {
+      this.stateSendAccum %= 0.05;
+      const hull = this.engagement?.incoming.status.hull ?? 100;
+      this.room.send(
+        {
+          t: 'state',
+          battle: this.battle,
+          at: now,
+          s: this.playerMech.networkState(hull),
+        },
+        true,
+      );
+    }
+
+    if (this.room.isHost) {
+      this.legionSendAccum += dt;
+      if (this.legionSendAccum >= 0.08) {
+        this.legionSendAccum %= 0.08;
+        this.legionTick += 1;
+        this.room.send(
+          {
+            t: 'legion',
+            battle: this.battle,
+            tick: this.legionTick,
+            units: this.snapshotLegionUnits(),
+          },
+          true,
+        );
+      }
+    }
+
+    this.hullSyncAccum += dt;
+    if (this.hullSyncAccum >= 0.25) {
+      this.hullSyncAccum = 0;
+      if (this.remotePilots.size > 0) this.publishRoomState();
+    }
+  }
+
+  private handleRoomMessage(from: number, msg: GameMessage): void {
+    if (!this.room) return;
+    switch (msg.t) {
+      case 'ready':
+        if (this.room.isHost && this.inCoopBattle) {
+          this.room.sendTo(from, { t: 'start', battle: this.battle });
+          this.room.sendTo(from, {
+            t: 'legion',
+            battle: this.battle,
+            tick: this.legionTick,
+            units: this.snapshotLegionUnits(),
+          });
+        }
+        return;
+      case 'start':
+        if (this.room.isHost) return;
+        if (this.inCoopBattle && this.battle === msg.battle) return;
+        this.enterCoopBattle(msg.battle, true);
+        this.room.send({ t: 'ready' });
+        return;
+      case 'reset':
+        if (this.room.isHost) return;
+        if (!this.inCoopBattle) {
+          this.enterCoopBattle(msg.battle, true);
+          this.room.send({ t: 'ready' });
+          return;
+        }
+        this.battle = msg.battle;
+        this.legionTick = 0;
+        this.lastRemoteLegionTick = -1;
+        this.applyWorldReset(this.room.selfId);
+        return;
+      default:
+        break;
+    }
+
+    if (!this.inCoopBattle || msg.battle !== this.battle) return;
+
+    switch (msg.t) {
+      case 'state': {
+        this.remotePilots.get(from)?.receive(msg.s, msg.at, performance.now());
+        break;
+      }
+      case 'fire': {
+        this.remotePilots.get(from)?.fired();
+        const origin = new THREE.Vector3(...msg.p);
+        const dir = new THREE.Vector3(...msg.d);
+        this.artillerySystem?.fire(origin, dir, { x: msg.v[0], y: msg.v[1], z: msg.v[2] }, from);
+        this.movementAudio?.playRemoteCannonFire(this.distanceToPlayer(origin));
+        break;
+      }
+      case 'hit': {
+        if (this.room.isHost) return;
+        const byMe = msg.by === this.room.selfId;
+        this.engagement?.applyNetworkHit(
+          msg.unit,
+          byMe,
+          msg.amount,
+          msg.remaining,
+          new THREE.Vector3(...msg.push),
+          msg.direct,
+        );
+        break;
+      }
+      case 'pulse': {
+        if (this.room.isHost) return;
+        const unit = this.enemyUnits[msg.unit];
+        this.engagement?.incoming.spawnRemotePulse(
+          { x: msg.p[0], y: msg.p[1], z: msg.p[2] },
+          { x: msg.d[0], y: msg.d[1], z: msg.d[2] },
+          msg.reach,
+          unit?.rigidBody,
+        );
+        break;
+      }
+      case 'hurt': {
+        if (this.room.isHost) return;
+        const pos = this.playerMech?.getWorldPosition(new THREE.Vector3()) ?? new THREE.Vector3();
+        this.engagement?.incoming.applyRemoteDamage(msg.amount, pos);
+        break;
+      }
+      case 'legion': {
+        if (this.room.isHost || msg.tick <= this.lastRemoteLegionTick) return;
+        this.lastRemoteLegionTick = msg.tick;
+        let newlyDestroyed = false;
+        msg.units.forEach((u, index) => {
+          if (this.enemyUnits[index]?.applyNetworkState(u)) newlyDestroyed = true;
+        });
+        if (newlyDestroyed) this.engagement?.notifySnapshotDestroyed();
+        break;
+      }
+    }
+  }
+
+  private publishRoomState(): void {
+    this.events.emit('room:changed', this.roomState);
+  }
+}

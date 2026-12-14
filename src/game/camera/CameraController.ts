@@ -1,0 +1,193 @@
+import * as THREE from 'three';
+import { ENGINE_CONFIG } from '@/config/engineConfig';
+import { CockpitCameraMode } from '@/game/camera/CockpitCameraMode';
+import { DebugOrbitCameraMode } from '@/game/camera/DebugOrbitCameraMode';
+import {
+  ThirdPersonCameraMode,
+  type CameraTargetProvider,
+  type CameraUpdateContext,
+} from '@/game/camera/ThirdPersonCameraMode';
+import type { InputManager } from '@/game/input/InputManager';
+import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import type { CameraMode } from '@/types/engine';
+import { clamp, damp } from '@/utils/math';
+
+/** The follow camera sits higher, so it looks further down at the same target. */
+const SEAT_PITCH = 0.1;
+
+export class CameraController {
+  readonly camera: THREE.PerspectiveCamera;
+  readonly thirdPersonMode: ThirdPersonCameraMode;
+  readonly cockpitMode = new CockpitCameraMode();
+  readonly debugOrbitMode: DebugOrbitCameraMode;
+
+  private mode: CameraMode = 'third-person';
+  private baseFovDegrees: number = ENGINE_CONFIG.camera.fovDegrees;
+  private targetFovOffset = 0;
+  private currentFovOffset = 0;
+
+  private shakeIntensity = 0;
+  private shakeTime = 0;
+  private readonly shakeOffset = new THREE.Vector3();
+  private readonly unshakenPosition = new THREE.Vector3(0, 4, 9);
+  private readonly tempTargetPos = new THREE.Vector3();
+  private readonly tempAimDirection = new THREE.Vector3();
+  private target: CameraTargetProvider | null = null;
+
+  constructor(aspect: number, domElement: HTMLElement) {
+    this.camera = new THREE.PerspectiveCamera(
+      ENGINE_CONFIG.camera.fovDegrees,
+      aspect,
+      ENGINE_CONFIG.camera.nearPlane,
+      ENGINE_CONFIG.camera.farPlane,
+    );
+    this.camera.position.set(0, 4, 9);
+
+    this.thirdPersonMode = new ThirdPersonCameraMode();
+    this.debugOrbitMode = new DebugOrbitCameraMode(this.camera, domElement);
+  }
+
+  get activeMode(): CameraMode {
+    return this.mode;
+  }
+
+  get yawRadians(): number {
+    return this.mode === 'cockpit' ? this.cockpitMode.yaw : this.thirdPersonMode.yaw;
+  }
+
+  get pitchRadians(): number {
+    return this.mode === 'cockpit' ? this.cockpitMode.pitch : this.thirdPersonMode.pitch;
+  }
+
+  setTarget(target: CameraTargetProvider | null): void {
+    this.target = target;
+    this.resetView();
+  }
+
+  /** Looks straight ahead again, in whichever view is active. */
+  resetView(): void {
+    this.thirdPersonMode.reset();
+    this.cockpitMode.face(0, 0);
+  }
+
+  setMode(mode: CameraMode, input?: InputManager): void {
+    if (this.mode === mode) {
+      return;
+    }
+    // The views hand over the direction the player is looking in.
+    if (mode === 'cockpit') {
+      this.cockpitMode.face(this.thirdPersonMode.yaw, this.thirdPersonMode.pitch - SEAT_PITCH);
+    } else if (this.mode === 'cockpit') {
+      this.thirdPersonMode.face(this.cockpitMode.yaw, this.cockpitMode.pitch + SEAT_PITCH);
+    }
+    this.mode = mode;
+    if (mode === 'debug-orbit') {
+      input?.exitPointerLock();
+      const focus = this.target
+        ? this.target.getWorldPosition(this.tempTargetPos).add(new THREE.Vector3(0, 1.4, 0))
+        : new THREE.Vector3(0, 1.4, 0);
+      this.debugOrbitMode.setActive(true, focus);
+    } else {
+      this.debugOrbitMode.setActive(false);
+    }
+  }
+
+  setOrbitInteractionEnabled(enabled: boolean): void {
+    if (this.mode === 'debug-orbit') {
+      this.debugOrbitMode.setActive(enabled);
+    }
+  }
+
+  setBaseFov(fovDegrees: number): void {
+    this.baseFovDegrees = clamp(fovDegrees, 45, 100);
+  }
+
+  setDynamicFovOffset(offsetDegrees: number): void {
+    this.targetFovOffset = clamp(offsetDegrees, -24, 20);
+  }
+
+  addShake(intensity: number): void {
+    if (intensity >= this.shakeIntensity) this.shakeTime = 0;
+    this.shakeIntensity = Math.min(0.46, this.shakeIntensity + Math.max(0, intensity));
+  }
+
+  get aimFactor(): number {
+    if (this.mode === 'cockpit') return this.cockpitMode.aimFactor;
+    return this.mode === 'third-person' ? this.thirdPersonMode.aimFactor : 0;
+  }
+
+  getAimDirection(out: THREE.Vector3 = this.tempAimDirection): THREE.Vector3 {
+    return this.camera.getWorldDirection(out);
+  }
+
+  getUnshakenPosition(out: THREE.Vector3): THREE.Vector3 {
+    return out.copy(this.unshakenPosition);
+  }
+
+  setAspect(width: number, height: number): void {
+    this.camera.aspect = Math.max(1, width) / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(
+    dt: number,
+    input: InputManager,
+    physicsWorld: PhysicsWorld,
+    sensitivity: number,
+    invertY: boolean,
+  ): void {
+    const ctx: CameraUpdateContext = {
+      dt,
+      input,
+      physicsWorld,
+      target: this.target,
+      sensitivity,
+      invertY,
+    };
+
+    if (this.mode === 'third-person') {
+      this.thirdPersonMode.update(this.camera, ctx);
+    } else if (this.mode === 'cockpit') {
+      this.cockpitMode.update(this.camera, ctx);
+    } else {
+      input.consumeLookDelta();
+      input.consumeWheelDelta();
+      this.debugOrbitMode.update();
+    }
+
+    // Apply smooth dynamic FOV (for boost/ADS aim zoom/recoil).
+    this.currentFovOffset = damp(this.currentFovOffset, this.targetFovOffset, 10, dt);
+    const effectiveFov = this.baseFovDegrees + this.currentFovOffset + this.cockpitFovOffset();
+    if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
+      this.camera.fov = effectiveFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.unshakenPosition.copy(this.camera.position);
+
+    // Apply procedural camera shake hook.
+    if (this.shakeIntensity > 0.001) {
+      // A short rise, overshoot, and damped return in camera space.
+      const t = this.shakeTime;
+      this.shakeOffset
+        .set(0.29 * Math.sin(53 * t), 0.61 * Math.sin(36 * t + 0.65), Math.cos(28 * t))
+        // A strapped-in pilot is thrown about far less than a camera on a boom.
+        .multiplyScalar(this.shakeIntensity * (this.mode === 'cockpit' ? 0.16 : 1))
+        .applyQuaternion(this.camera.quaternion);
+      this.camera.position.add(this.shakeOffset);
+      this.shakeTime += dt;
+      this.shakeIntensity *= Math.exp(-15 * dt);
+    }
+    this.camera.updateMatrixWorld(true);
+  }
+
+  /** The cabin needs a wider view, and more so in a tall, narrow window. */
+  private cockpitFovOffset(): number {
+    if (this.mode !== 'cockpit') return 0;
+    return 8 + clamp((1.35 - this.camera.aspect) * 20, 0, 10);
+  }
+
+  dispose(): void {
+    this.debugOrbitMode.dispose();
+  }
+}

@@ -1,0 +1,620 @@
+import type RAPIER from '@dimforge/rapier3d-compat';
+import * as THREE from 'three';
+import { ENGINE_CONFIG } from '@/config/engineConfig';
+import type { MechState, CableState } from '@/game/net/messages';
+import type { MechMovementAudio } from '@/game/audio/MechMovementAudio';
+import type { CameraController } from '@/game/camera/CameraController';
+import type { CameraTargetProvider } from '@/game/camera/ThirdPersonCameraMode';
+import type { EngineEntity } from '@/game/entities/Entity';
+import { poseFor, type KestrelModels } from '@/game/entities/mech/KestrelRig';
+import type { InputManager } from '@/game/input/InputManager';
+import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
+import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import {
+  ARTILLERY_MUZZLE_SPEED_MPS,
+  type ArtillerySystem,
+} from '@/game/systems/combat/ArtillerySystem';
+import { aimTurretAtWorldPoint } from '@/game/systems/combat/WeaponMountStub';
+import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
+import { GrappleSystem } from '@/game/systems/movement/GrappleSystem';
+import {
+  ProxyMovementSystem,
+  type ProxyMovementResult,
+} from '@/game/systems/movement/ProxyMovementSystem';
+import type { ReticleTelemetry, Vector3Snapshot } from '@/types/engine';
+import type { MechRigHandles } from '@/types/mech';
+import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
+
+export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
+  readonly id = 'player-mech';
+  readonly object3D: THREE.Group;
+
+  private readonly stance = poseFor();
+  private readonly physicsBody: CreatedPhysicsBody;
+  private readonly movementSystem: ProxyMovementSystem;
+  private readonly grapples: GrappleSystem;
+  private readonly locomotionSystem: QuadrupedLocomotionSystem;
+  private readonly input: InputManager;
+  private readonly cameraController: CameraController;
+  private readonly physicsWorld: PhysicsWorld;
+  private readonly movementAudio?: MechMovementAudio;
+  private readonly artillerySystem?: ArtillerySystem;
+
+  private readonly prevPhysicsPos = new THREE.Vector3();
+  private readonly currPhysicsPos = new THREE.Vector3();
+  private readonly interpolatedPos = new THREE.Vector3();
+  private readonly aimPoint = new THREE.Vector3();
+  private readonly aimDir = new THREE.Vector3();
+  private readonly aimRayOrigin = new THREE.Vector3();
+  private readonly aimDeltaToMech = new THREE.Vector3();
+  private readonly aimRayStart = new THREE.Vector3();
+  private readonly tempBarrelImpact = new THREE.Vector3();
+  private readonly tempProjectedNdc = new THREE.Vector3();
+  private readonly tempMuzzlePos = new THREE.Vector3();
+  private readonly tempMuzzleQuat = new THREE.Quaternion();
+  private readonly tempMuzzleDir = new THREE.Vector3();
+
+  private chassisYaw = 0;
+  private previousYaw = 0;
+  private previousGaitPhase = 0;
+  private activeLod = 0;
+  private currentSpeedMps = 0;
+  private grounded = true;
+  private visualGroundY = 0;
+  private pendingLandingImpact = 0;
+  private landingDust = 0;
+  private barrelRecoilMeters = 0;
+  private recoilPitchDeg = 0;
+  private recoilRollDeg = 0;
+  private shotAge = 1;
+  private cameraRecoilFovOffset = 0;
+  private downed = false;
+  private latestMovement: ProxyMovementResult = {
+    grounded: true,
+    boosting: false,
+    locomotionState: 'idle',
+    jumpPhase: 'none',
+    jumpWindupProgress: 0,
+    jumpWindupStartedThisStep: false,
+    jumpLaunchedThisStep: false,
+    planarSpeed: 0,
+    verticalSpeedMps: 0,
+    groundClearanceMeters: 0,
+    gaitPhaseRad: 0,
+    velocityX: 0,
+    velocityZ: 0,
+    yawRateRadPerSec: 0,
+    desiredHeadingRad: null,
+    supportGroundY: 0,
+    terrainPitchDeg: 0,
+    terrainRollDeg: 0,
+    landingImpactIntensity: 0,
+    forwardAccel: 0,
+    lateralTurnAccel: 0,
+  };
+  private disposed = false;
+
+  constructor(
+    scene: THREE.Scene,
+    physicsWorld: PhysicsWorld,
+    input: InputManager,
+    cameraController: CameraController,
+    readonly models: KestrelModels,
+    onPlant?: QuadrupedLocomotionSystem['onPlant'],
+    movementAudio?: MechMovementAudio,
+    artillerySystem?: ArtillerySystem,
+  ) {
+    this.physicsWorld = physicsWorld;
+    this.input = input;
+    this.cameraController = cameraController;
+    this.movementAudio = movementAudio;
+    this.artillerySystem = artillerySystem;
+
+    this.object3D = models.object;
+    scene.add(this.object3D);
+
+    const spawn = ENGINE_CONFIG.playerProxy.spawnPosition;
+    this.physicsBody = physicsWorld.createQuadrupedChassisBody(spawn);
+
+    this.prevPhysicsPos.set(spawn.x, spawn.y, spawn.z);
+    this.currPhysicsPos.set(spawn.x, spawn.y, spawn.z);
+
+    this.grapples = new GrappleSystem(scene, physicsWorld);
+    this.movementSystem = new ProxyMovementSystem(physicsWorld, this.grapples);
+    this.locomotionSystem = new QuadrupedLocomotionSystem(physicsWorld, this.physicsBody.rigidBody);
+    this.locomotionSystem.onPlant = (contact) => {
+      onPlant?.(contact);
+      const state = this.latestMovement;
+      this.artillerySystem?.effects.footfall(
+        contact,
+        state.velocityX,
+        state.velocityZ,
+        this.landingDust,
+      );
+    };
+    this.locomotionSystem.onStepLift = (ev) => {
+      this.movementAudio?.onStepLift(ev);
+    };
+    this.locomotionSystem.onFootTouchdown = (ev) => {
+      this.movementAudio?.onFootTouchdown(ev);
+      if (ev.mode === 'run') {
+        this.cameraController.addShake(0.011);
+      }
+    };
+
+    this.resetToSpawn();
+  }
+
+  get rig(): MechRigHandles {
+    return this.models.rig.handles;
+  }
+
+  get speedMps(): number {
+    return this.currentSpeedMps;
+  }
+
+  get isGrounded(): boolean {
+    return this.grounded;
+  }
+
+  get steppingLegsCount(): number {
+    return this.locomotionSystem.getSteppingLegsCount();
+  }
+
+  getPositionSnapshot(): Vector3Snapshot {
+    return {
+      x: this.object3D.position.x,
+      y: this.object3D.position.y,
+      z: this.object3D.position.z,
+    };
+  }
+
+  getWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    return out.copy(this.object3D.position);
+  }
+
+  getExcludeRigidBody(): RAPIER.RigidBody | undefined {
+    return this.physicsBody.rigidBody;
+  }
+
+  /** The same pose parameters feed the other pilots' leg solvers. */
+  networkState(hull: number): MechState {
+    const m = this.latestMovement;
+    const clampedHull = Math.round(clamp(hull, 0, 100));
+    const cable = (c: GrappleSystem['left']): CableState => ({
+      state: c.state,
+      anchor: c.tip.toArray(),
+    });
+    return {
+      position: this.object3D.position.toArray(),
+      yaw: this.object3D.rotation.y,
+      velocityX: m.velocityX,
+      velocityZ: m.velocityZ,
+      yawRate: m.yawRateRadPerSec,
+      grounded: m.grounded,
+      boosting: m.boosting,
+      bracing: this.input.isActionHeld('aim'),
+      hull: clampedHull,
+      down: clampedHull <= 0,
+      jumpPhase: m.jumpPhase,
+      windup: m.jumpWindupProgress,
+      verticalSpeed: m.verticalSpeedMps,
+      clearance: m.groundClearanceMeters,
+      gaitPhase: m.gaitPhaseRad,
+      terrainPitch: m.terrainPitchDeg,
+      terrainRoll: m.terrainRollDeg,
+      forwardAccel: m.forwardAccel,
+      turnAccel: m.lateralTurnAccel,
+      suspension: m.grounded
+        ? clamp(
+            this.interpolatedPos.y -
+              ENGINE_CONFIG.playerProxy.chassisHoverHeight -
+              this.visualGroundY,
+            -0.26,
+            0.28,
+          )
+        : 0,
+      traverse: this.stance.traverse,
+      elevation: this.stance.elevation,
+      cables: [cable(this.grapples.left), cable(this.grapples.right)],
+    };
+  }
+
+  setDowned(down: boolean): void {
+    if (this.downed === down || this.disposed) return;
+    this.downed = down;
+    this.physicsBody.rigidBody.setEnabled(!down);
+    if (down) {
+      this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.grapples.reset();
+      this.movementAudio?.stopContinuous();
+    }
+  }
+
+  resetToSpawn(seat = 0): void {
+    this.downed = false;
+    const spawn = { ...ENGINE_CONFIG.playerProxy.spawnPosition };
+    if (seat > 0) {
+      spawn.x = seat === 3 ? 0 : seat === 1 ? -2.7 : 2.7;
+      spawn.z += seat === 3 ? 12 : 6;
+    }
+    this.physicsBody.rigidBody.setEnabled(true);
+    this.physicsBody.rigidBody.setTranslation(spawn, true);
+    this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.prevPhysicsPos.set(spawn.x, spawn.y, spawn.z);
+    this.currPhysicsPos.set(spawn.x, spawn.y, spawn.z);
+    this.chassisYaw = 0;
+    this.previousYaw = 0;
+    this.previousGaitPhase = 0;
+    this.currentSpeedMps = 0;
+    this.grounded = true;
+    this.visualGroundY = 0;
+    this.pendingLandingImpact = 0;
+    this.barrelRecoilMeters = 0;
+    this.recoilPitchDeg = 0;
+    this.recoilRollDeg = 0;
+    this.shotAge = 1;
+    this.cameraRecoilFovOffset = 0;
+    this.movementAudio?.stopContinuous();
+    this.latestMovement = {
+      grounded: true,
+      boosting: false,
+      locomotionState: 'idle',
+      jumpPhase: 'none',
+      jumpWindupProgress: 0,
+      jumpWindupStartedThisStep: false,
+      jumpLaunchedThisStep: false,
+      planarSpeed: 0,
+      verticalSpeedMps: 0,
+      groundClearanceMeters: 0,
+      gaitPhaseRad: 0,
+      velocityX: 0,
+      velocityZ: 0,
+      yawRateRadPerSec: 0,
+      desiredHeadingRad: null,
+      supportGroundY: 0,
+      terrainPitchDeg: 0,
+      terrainRollDeg: 0,
+      landingImpactIntensity: 0,
+      forwardAccel: 0,
+      lateralTurnAccel: 0,
+    };
+
+    this.movementSystem.reset(0, 0);
+    Object.assign(this.stance, poseFor());
+    this.models.rig.apply(this.stance);
+
+    this.object3D.position.set(spawn.x, 0, spawn.z);
+    this.object3D.rotation.y = 0;
+    this.object3D.updateMatrixWorld(true);
+    this.locomotionSystem.reset(this.models.rig, this.object3D.position, 0);
+  }
+
+  fixedUpdate(fixedDt: number): void {
+    if (this.disposed || this.downed) {
+      return;
+    }
+
+    const pos = this.physicsBody.rigidBody.translation();
+    this.prevPhysicsPos.set(pos.x, pos.y, pos.z);
+
+    const moveInput = this.input.getMoveAxis();
+    const boostHeld = this.input.isActionHeld('boost');
+    const jumpPressed = this.input.consumeFixedPress('jump');
+    const left = this.input.consumeFixedPress('grappleLeft');
+    const right = this.input.consumeFixedPress('grappleRight');
+    if (left || right) {
+      const eye = this.cameraController.getUnshakenPosition(this.aimRayOrigin);
+      const aim = this.cameraController.getAimDirection(this.aimDir);
+      if (left) this.grapples.left.toggle(this.rig.chassis, eye, aim);
+      if (right) this.grapples.right.toggle(this.rig.chassis, eye, aim);
+    }
+
+    const result = this.movementSystem.step(
+      this.physicsBody.rigidBody,
+      this.physicsBody.collider,
+      {
+        moveX: moveInput.x,
+        moveY: moveInput.y,
+        boostHeld,
+        jumpPressed,
+        cameraYawRad: this.cameraController.yawRadians,
+      },
+      fixedDt,
+    );
+
+    this.previousYaw = this.chassisYaw;
+    this.previousGaitPhase = this.latestMovement.gaitPhaseRad;
+    this.latestMovement = result;
+    this.grounded = result.grounded;
+    this.currentSpeedMps = result.planarSpeed;
+    this.movementAudio?.onFixedMovement(result);
+
+    if (result.jumpLaunchedThisStep) {
+      this.cameraController.addShake(result.boosting ? 0.085 : 0.055);
+    }
+
+    if (result.landingImpactIntensity > 0) {
+      this.pendingLandingImpact = Math.max(
+        this.pendingLandingImpact,
+        result.landingImpactIntensity,
+      );
+      this.cameraController.addShake(result.landingImpactIntensity * 0.16);
+    }
+
+    if (result.desiredHeadingRad !== null) {
+      this.chassisYaw = dampAngleRadians(
+        this.chassisYaw,
+        result.desiredHeadingRad,
+        ENGINE_CONFIG.playerProxy.turnRateRadPerSec,
+        fixedDt,
+      );
+    }
+
+    const fireRequested =
+      this.input.isActionPressed('primaryFire') || this.input.isActionHeld('primaryFire');
+    if (fireRequested && this.artillerySystem?.isReady) {
+      this.fireArtillery(result);
+    }
+
+    const aiming = this.input.isActionHeld('aim');
+    const walkFovBoost =
+      clamp(result.planarSpeed / ENGINE_CONFIG.playerProxy.baseMoveSpeedMps, 0, 1) * 1.8;
+    const moveFov = result.boosting ? 7.2 : !result.grounded ? 3.2 : walkFovBoost;
+    const adsFov = aiming ? ENGINE_CONFIG.camera.adsFovOffsetDeg : 0;
+    const dynamicFov = moveFov * (aiming ? 0.35 : 1) + adsFov + this.cameraRecoilFovOffset;
+    this.cameraController.setDynamicFovOffset(dynamicFov);
+  }
+
+  /** Fires main artillery from the barrel muzzle anchor with synchronized barrel/chassis/physics recoil. */
+  fireArtillery(movementSnapshot: ProxyMovementResult = this.latestMovement): boolean {
+    if (this.disposed || !this.artillerySystem) {
+      return false;
+    }
+
+    this.object3D.updateMatrixWorld(true);
+    this.rig.muzzleAnchor.getWorldPosition(this.tempMuzzlePos);
+    this.rig.muzzleAnchor.getWorldQuaternion(this.tempMuzzleQuat);
+    this.tempMuzzleDir.set(0, 0, -1).applyQuaternion(this.tempMuzzleQuat).normalize();
+
+    const fired = this.artillerySystem.fire(this.tempMuzzlePos, this.tempMuzzleDir, {
+      x: movementSnapshot.velocityX,
+      y: movementSnapshot.verticalSpeedMps,
+      z: movementSnapshot.velocityZ,
+    });
+    if (!fired) {
+      return false;
+    }
+
+    const fwdX = -Math.sin(this.chassisYaw);
+    const fwdZ = -Math.cos(this.chassisYaw);
+    const rightX = Math.cos(this.chassisYaw);
+    const rightZ = -Math.sin(this.chassisYaw);
+    const dotFwd = this.tempMuzzleDir.x * fwdX + this.tempMuzzleDir.z * fwdZ;
+    const dotRight = this.tempMuzzleDir.x * rightX + this.tempMuzzleDir.z * rightZ;
+
+    this.barrelRecoilMeters = 0.18;
+    this.recoilPitchDeg = clamp(dotFwd * 3.6, -4.0, 4.0);
+    this.recoilRollDeg = clamp(dotRight * 3.8, -4.0, 4.0);
+    this.shotAge = 0;
+    this.cameraRecoilFovOffset = -1.6;
+
+    this.cameraController.addShake(0.24);
+    this.movementSystem.applyRecoilImpulse(
+      this.physicsBody.rigidBody,
+      this.tempMuzzleDir.x,
+      this.tempMuzzleDir.y,
+      this.tempMuzzleDir.z,
+    );
+    this.movementAudio?.playCannonFire();
+    return true;
+  }
+
+  update(dt: number, interpolationAlpha: number): void {
+    this.updatePose(dt, interpolationAlpha);
+    this.syncTurretAndReticle(dt);
+  }
+
+  /**
+   * Advances visual chassis placement, foot IK, recoil recovery, and movement audio before
+   * CameraController resolves the frame's camera matrices.
+   */
+  updatePose(dt: number, interpolationAlpha: number): void {
+    if (this.disposed) {
+      return;
+    }
+
+    // Rapier has now advanced. Interpolate between distinct fixed states.
+    const pos = this.physicsBody.rigidBody.translation();
+    this.currPhysicsPos.set(pos.x, pos.y, pos.z);
+    this.interpolatedPos.lerpVectors(this.prevPhysicsPos, this.currPhysicsPos, interpolationAlpha);
+
+    const rideHeight = ENGINE_CONFIG.playerProxy.chassisHoverHeight;
+    if (this.latestMovement.grounded) {
+      this.visualGroundY = damp(this.visualGroundY, this.latestMovement.supportGroundY, 22, dt);
+    } else {
+      this.visualGroundY = this.interpolatedPos.y - rideHeight;
+    }
+
+    const suspensionCompressionMeters = this.latestMovement.grounded
+      ? clamp(this.interpolatedPos.y - rideHeight - this.visualGroundY, -0.26, 0.28)
+      : 0;
+
+    this.object3D.position.set(this.interpolatedPos.x, this.visualGroundY, this.interpolatedPos.z);
+    // Match the interpolated chassis translation, including across the ±π seam.
+    const yaw =
+      this.previousYaw + wrapAngleRadians(this.chassisYaw - this.previousYaw) * interpolationAlpha;
+    const phase =
+      this.previousGaitPhase +
+      wrapAngleRadians(this.latestMovement.gaitPhaseRad - this.previousGaitPhase) *
+        interpolationAlpha;
+    this.object3D.rotation.y = yaw;
+    this.object3D.updateMatrixWorld(true);
+
+    const distance = this.cameraController.camera.position.distanceTo(this.object3D.position);
+    this.activeLod = distance < 15 ? 0 : distance < 38 ? 1 : 2;
+    const rig = this.models.select(this.activeLod);
+
+    const impact = this.pendingLandingImpact;
+    this.landingDust = impact;
+    this.pendingLandingImpact = 0;
+
+    // The initial snap leads the body. The low, delayed second beat is the
+    // suspension taking the weight, followed by a smaller counter-motion.
+    this.shotAge = Math.min(1, this.shotAge + dt);
+    const t = this.shotAge;
+    const rock = t === 1 ? 0 : Math.exp(-8.2 * t) * (Math.cos(20 * t) + 0.66 * Math.sin(20 * t));
+    const sink = t === 1 ? 0 : 0.145 * Math.exp(-9 * t) * (1 + Math.sin(21 * t));
+    this.barrelRecoilMeters = 0.18 * (1 - THREE.MathUtils.smoothstep(t, 0.032, 0.345));
+    this.cameraRecoilFovOffset = damp(this.cameraRecoilFovOffset, 0, 10.0, dt);
+
+    this.movementAudio?.update(dt, this.latestMovement);
+
+    // Drive analytical world-space foot IK, dual-mode walk/run gait, jump poses, and recoil rock.
+    this.locomotionSystem.update(rig, {
+      dt,
+      rootPosition: this.object3D.position,
+      chassisYawRad: yaw,
+      velocityX: this.downed ? 0 : this.latestMovement.velocityX,
+      velocityZ: this.downed ? 0 : this.latestMovement.velocityZ,
+      yawRateRadPerSec: this.downed ? 0 : this.latestMovement.yawRateRadPerSec,
+      grounded: this.downed ? true : this.latestMovement.grounded,
+      brace: this.downed || this.input.isActionHeld('aim'),
+      boosting: !this.downed && this.latestMovement.boosting,
+      suspensionCompressionMeters: this.downed ? -0.26 : suspensionCompressionMeters,
+      terrainPitchDeg: this.latestMovement.terrainPitchDeg,
+      terrainRollDeg: this.latestMovement.terrainRollDeg,
+      forwardAccel: this.downed ? 0 : this.latestMovement.forwardAccel,
+      lateralTurnAccel: this.downed ? 0 : this.latestMovement.lateralTurnAccel,
+      landingImpactIntensity: this.downed ? 0 : impact,
+      jumpPhase: this.downed ? 'none' : this.latestMovement.jumpPhase,
+      jumpWindupProgress: this.downed ? 0 : this.latestMovement.jumpWindupProgress,
+      verticalSpeedMps: this.downed ? 0 : this.latestMovement.verticalSpeedMps,
+      groundClearanceMeters: this.downed ? 0 : this.latestMovement.groundClearanceMeters,
+      gaitPhaseRad: phase,
+      recoilPitchDeg: this.recoilPitchDeg * rock,
+      recoilRollDeg: this.recoilRollDeg * rock,
+      recoilDropMeters: sink,
+    });
+    this.grapples.left.render(this.rig.chassis);
+    this.grapples.right.render(this.rig.chassis);
+  }
+
+  /**
+   * Raycasts downrange from the frame's unshaken camera crosshair, converges the dorsal cannon
+   * toward that exact world target, and projects where the physical barrel is actually aiming.
+   */
+  syncTurretAndReticle(dt: number, viewportWidth = 1280, viewportHeight = 720): ReticleTelemetry {
+    if (this.disposed) {
+      return {
+        grappleLeft: 'ready',
+        grappleRight: 'ready',
+        visible: false,
+        aiming: false,
+        aligned: true,
+        outOfElevationLimits: false,
+        rangeMeters: null,
+        gunOffsetPxX: 0,
+        gunOffsetPxY: 0,
+        cannonReadyRatio: 1,
+      };
+    }
+
+    const activeRig = this.models.select(this.activeLod);
+    activeRig.setTurret(this.stance.traverse, this.stance.elevation, this.barrelRecoilMeters);
+
+    this.cameraController.getUnshakenPosition(this.aimRayOrigin);
+    this.cameraController.getAimDirection(this.aimDir);
+
+    // Start the crosshair raycast safely ahead of the mech center so nearby scenery behind us cannot steal aim.
+    this.aimDeltaToMech.subVectors(this.object3D.position, this.aimRayOrigin);
+    this.aimDeltaToMech.y += 1.5;
+    const minCastStart = clamp(this.aimDeltaToMech.dot(this.aimDir) + 1.0, 0.5, 24);
+    this.aimRayStart.copy(this.aimRayOrigin).addScaledVector(this.aimDir, minCastStart);
+
+    const maxCastRange = 240;
+    const crosshairHit = this.physicsWorld.castRay(
+      { x: this.aimRayStart.x, y: this.aimRayStart.y, z: this.aimRayStart.z },
+      { x: this.aimDir.x, y: this.aimDir.y, z: this.aimDir.z },
+      maxCastRange,
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+
+    if (crosshairHit) {
+      this.aimPoint.set(crosshairHit.point.x, crosshairHit.point.y, crosshairHit.point.z);
+    } else {
+      this.aimPoint.copy(this.aimRayOrigin).addScaledVector(this.aimDir, maxCastRange);
+    }
+
+    const turretSpeed = this.cameraController.aimFactor > 0.2 ? 24 : 16;
+    const aimResult = aimTurretAtWorldPoint(this.rig, this.aimPoint, dt, turretSpeed);
+    this.stance.traverse = radToDeg(this.rig.turretPivot.rotation.y);
+    this.stance.elevation = radToDeg(this.rig.barrelElevationPivot.rotation.x);
+    activeRig.setTurret(this.stance.traverse, this.stance.elevation, this.barrelRecoilMeters);
+    this.object3D.updateMatrixWorld(true);
+
+    // Project where the physical muzzle will land so the HUD gunner circle tracks slew and depression limits.
+    this.rig.muzzleAnchor.getWorldPosition(this.tempMuzzlePos);
+    this.rig.muzzleAnchor.getWorldQuaternion(this.tempMuzzleQuat);
+    this.tempMuzzleDir.set(0, 0, -1).applyQuaternion(this.tempMuzzleQuat).normalize();
+
+    const aimTargetDist = Math.max(4, this.aimPoint.distanceTo(this.tempMuzzlePos));
+    const barrelHit = this.physicsWorld.castRay(
+      { x: this.tempMuzzlePos.x, y: this.tempMuzzlePos.y, z: this.tempMuzzlePos.z },
+      { x: this.tempMuzzleDir.x, y: this.tempMuzzleDir.y, z: this.tempMuzzleDir.z },
+      Math.min(maxCastRange, aimTargetDist),
+      {
+        solid: true,
+        filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
+        excludeRigidBody: this.physicsBody.rigidBody,
+      },
+    );
+
+    const barrelRange = barrelHit ? barrelHit.distance : aimTargetDist;
+    const flightT = barrelRange / ARTILLERY_MUZZLE_SPEED_MPS;
+    const gravityDrop =
+      barrelRange > 18 ? 0.5 * Math.abs(ENGINE_CONFIG.gravity.y) * flightT * flightT : 0;
+
+    this.tempBarrelImpact.copy(this.tempMuzzlePos).addScaledVector(this.tempMuzzleDir, barrelRange);
+    this.tempBarrelImpact.y -= gravityDrop;
+
+    this.tempProjectedNdc.copy(this.tempBarrelImpact).project(this.cameraController.camera);
+    const inFront = this.tempProjectedNdc.z <= 1;
+    const rawOffsetX = inFront ? this.tempProjectedNdc.x * viewportWidth * 0.5 : 0;
+    const rawOffsetY = inFront ? -this.tempProjectedNdc.y * viewportHeight * 0.5 : 0;
+    const gunOffsetPxX = clamp(rawOffsetX, -viewportWidth * 0.44, viewportWidth * 0.44);
+    const gunOffsetPxY = clamp(rawOffsetY, -viewportHeight * 0.44, viewportHeight * 0.44);
+
+    const aligned =
+      inFront && !aimResult.outOfElevationLimits && Math.hypot(rawOffsetX, rawOffsetY) <= 10;
+
+    return {
+      grappleLeft: this.grapples.left.state,
+      grappleRight: this.grapples.right.state,
+      visible: this.cameraController.activeMode !== 'debug-orbit',
+      aiming: this.cameraController.aimFactor > 0.2,
+      aligned,
+      outOfElevationLimits: aimResult.outOfElevationLimits,
+      rangeMeters: crosshairHit ? Math.round(aimTargetDist) : null,
+      gunOffsetPxX,
+      gunOffsetPxY,
+      cannonReadyRatio: this.artillerySystem?.cooldownRatio ?? 1,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.grapples.dispose();
+    this.movementAudio?.stopContinuous();
+    this.physicsWorld.removeRigidBody(this.physicsBody.rigidBody);
+    this.object3D.parent?.remove(this.object3D);
+    // AssetManager owns the shared GLB materials and geometry.
+  }
+}
