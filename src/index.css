@@ -36,3 +36,26 @@ body,
 canvas {
   display: block;
 }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3d4640 #0d0f0e;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #0d0f0e;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #3d4640;
+  border-radius: 3px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #556348;
+}

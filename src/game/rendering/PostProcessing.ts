@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { SUN_DIRECTION } from '@/game/rendering/atmosphereChunks';
+import type { Weather } from './Weather';
 import type { Renderer } from '@/game/rendering/Renderer';
+import { MAX_LENSES, type ShockFronts } from '@/game/systems/animation/ShockFronts';
 import type { QualityPresetConfig } from '@/types/engine';
 
 const VERTEX = /* glsl */ `
@@ -146,10 +147,26 @@ const FINISH = /* glsl */ `
   uniform float uShaft;
   uniform float uShade;
   uniform float uTick;
+  uniform float uAspect;
+  uniform vec4 uShock[ ${MAX_LENSES} ];
+  // Dense air in a pressure wave bends light, so the view ripples as it passes.
+  vec2 bent( vec2 uv ) {
+    vec2 shift = vec2( 0. );
+    for ( int i = 0; i < ${MAX_LENSES}; i ++ ) {
+      vec4 wave = uShock[ i ];
+      if ( wave.w <= 0. ) continue;
+      vec2 d = ( uv - wave.xy ) * vec2( uAspect, 1. );
+      float r = length( d );
+      float edge = ( r - wave.z ) / ( .014 + wave.z * .15 );
+      shift -= d / max( r, .001 ) * exp( - edge * edge ) * wave.w;
+    }
+    return uv + shift / vec2( uAspect, 1. );
+  }
   void main() {
-    vec3 c = texture2D( tScene, vUv ).rgb;
+    vec2 at = bent( vUv );
+    vec3 c = texture2D( tScene, at ).rgb;
     float luma = dot( c, vec3( .2126, .7152, .0722 ) );
-    float ao = mix( texture2D( tShade, vUv ).r, 1., smoothstep( .7, 1.8, luma ) );
+    float ao = mix( texture2D( tShade, at ).r, 1., smoothstep( .7, 1.8, luma ) );
     c *= mix( vec3( 1. ), mix( vec3( .05, .07, .1 ), vec3( 1. ), ao ), uShade );
     c += texture2D( tGlow, vUv ).rgb * uGlow;
     c += vec3( 1., .74, .46 ) * texture2D( tShaft, vUv ).r * uShaft;
@@ -204,11 +221,15 @@ export class PostProcessing {
   private readonly sunPoint = new THREE.Vector3();
   private readonly gaze = new THREE.Vector3();
 
+  private shocks: ShockFronts | null = null;
   private enabled = false;
   private bloomEnabled = false;
   private disposed = false;
 
-  constructor(renderer: Renderer, _scene: THREE.Scene, _camera: THREE.Camera) {
+  constructor(
+    renderer: Renderer,
+    private readonly weather: Weather,
+  ) {
     this.renderer = renderer;
     const half = () =>
       new THREE.WebGLRenderTarget(1, 1, {
@@ -267,6 +288,8 @@ export class PostProcessing {
       uShaft: { value: 0 },
       uShade: { value: 1 },
       uTick: { value: 0 },
+      uAspect: { value: 1 },
+      uShock: { value: Array.from({ length: MAX_LENSES }, () => new THREE.Vector4()) },
     });
     this.setSize(renderer.width, renderer.height, renderer.effectivePixelRatio);
   }
@@ -277,6 +300,11 @@ export class PostProcessing {
 
   get isBloomEnabled(): boolean {
     return this.bloomEnabled;
+  }
+
+  /** Pressure waves that should ripple the picture. */
+  setShockFronts(shocks: ShockFronts | null): void {
+    this.shocks = shocks;
   }
 
   applyQualityConfig(preset: QualityPresetConfig, postProcessingOverride?: boolean): void {
@@ -324,6 +352,7 @@ export class PostProcessing {
     u.tShaft!.value = this.bloomEnabled ? this.shafts[0].texture : this.blank;
     u.toneMappingExposure!.value = gl.toneMappingExposure;
     u.uTick!.value = ((u.uTick!.value as number) + 7.13) % 977;
+    this.placeShocks(camera);
     this.draw(gl, this.finish, null);
     gl.autoClear = autoClear;
   }
@@ -342,6 +371,29 @@ export class PostProcessing {
       stage.quad.dispose();
     }
     this.blank.dispose();
+  }
+
+  private placeShocks(camera: THREE.PerspectiveCamera) {
+    const { uShock, uAspect } = this.finish.uniforms;
+    uAspect!.value = camera.aspect;
+    const slots = uShock!.value as THREE.Vector4[];
+    const reach = 0.5 * camera.projectionMatrix.elements[5];
+    slots.forEach((slot, i) => {
+      const lens = this.shocks?.lenses[i];
+      const progress = lens ? this.shocks!.progress(lens) : 1;
+      slot.w = 0;
+      if (!lens || progress <= 0 || progress >= 1) return;
+      const depth = -this.sunPoint.copy(lens.at).applyMatrix4(camera.matrixWorldInverse).z;
+      if (depth < 0.6) return;
+      const radius = (lens.radius * (1 - (1 - progress) ** 2.6) * reach) / depth;
+      this.sunPoint.applyMatrix4(camera.projectionMatrix);
+      slot.set(
+        this.sunPoint.x * 0.5 + 0.5,
+        this.sunPoint.y * 0.5 + 0.5,
+        radius,
+        lens.strength * (1 - progress) ** 1.4 * Math.min(0.034, radius * 0.12),
+      );
+    });
   }
 
   private draw(gl: THREE.WebGLRenderer, stage: Stage, target: THREE.WebGLRenderTarget | null) {
@@ -386,11 +438,12 @@ export class PostProcessing {
   }
 
   private drawShafts(gl: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
-    const facing = camera.getWorldDirection(this.gaze).dot(SUN_DIRECTION);
-    const strength = THREE.MathUtils.smoothstep(facing, 0.35, 0.9);
+    const sun = this.weather.uniforms.uSunDirection.value;
+    const facing = camera.getWorldDirection(this.gaze).dot(sun);
+    const strength = THREE.MathUtils.smoothstep(facing, 0.35, 0.9) * this.weather.sunlight;
     this.finish.uniforms.uShaft!.value = strength * 0.17;
     if (strength <= 0) return;
-    camera.getWorldPosition(this.sunPoint).addScaledVector(SUN_DIRECTION, 100).project(camera);
+    camera.getWorldPosition(this.sunPoint).addScaledVector(sun, 100).project(camera);
     const u = this.shaft.uniforms;
     pair(u.uSun).set(this.sunPoint.x * 0.5 + 0.5, this.sunPoint.y * 0.5 + 0.5);
     u.uAspect!.value = camera.aspect;

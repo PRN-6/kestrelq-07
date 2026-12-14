@@ -15,15 +15,23 @@ import {
   type ArtillerySystem,
 } from '@/game/systems/combat/ArtillerySystem';
 import { aimTurretAtWorldPoint } from '@/game/systems/combat/WeaponMountStub';
+import { MinigunDrive, spreadFor } from '@/game/systems/combat/Minigun';
 import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
 import { GrappleSystem } from '@/game/systems/movement/GrappleSystem';
 import {
   ProxyMovementSystem,
   type ProxyMovementResult,
 } from '@/game/systems/movement/ProxyMovementSystem';
-import type { ReticleTelemetry, Vector3Snapshot } from '@/types/engine';
+import type { ReticleTelemetry, Vector3Snapshot, WeaponId } from '@/types/engine';
 import type { MechRigHandles } from '@/types/mech';
 import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
+
+/** Moving the trigger from one gun to the other takes this long. */
+const SWAP_SECONDS = 0.3;
+/** The nose keeps facing the target this long after the last burst. */
+const FACE_SECONDS = 0.9;
+/** Barrels further off target than this keep spinning but hold their fire. */
+const FIRING_ERROR = 0.22;
 
 export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   readonly id = 'player-mech';
@@ -69,6 +77,12 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   private shotAge = 1;
   private cameraRecoilFovOffset = 0;
   private downed = false;
+  readonly minigun = new MinigunDrive();
+  private weapon: WeaponId = 'cannon';
+  private swapTimer = 0;
+  private faceTimer = 0;
+  private minigunError = 0;
+  private gunShake = 0;
   private latestMovement: ProxyMovementResult = {
     grounded: true,
     boosting: false,
@@ -84,6 +98,8 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     velocityX: 0,
     velocityZ: 0,
     yawRateRadPerSec: 0,
+    turnRateRadPerSec: 0,
+    skid: 0,
     desiredHeadingRad: null,
     supportGroundY: 0,
     terrainPitchDeg: 0,
@@ -132,6 +148,12 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
         this.landingDust,
       );
     };
+    this.locomotionSystem.onFootSlide = (point, strength) => {
+      const { velocityX, velocityZ } = this.latestMovement;
+      this.artillerySystem?.effects.skid(point, velocityX, velocityZ, strength);
+      this.movementAudio?.onSkid(strength);
+      this.cameraController.addShake(0.012 * strength);
+    };
     this.locomotionSystem.onStepLift = (ev) => {
       this.movementAudio?.onStepLift(ev);
     };
@@ -155,6 +177,17 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
 
   get isGrounded(): boolean {
     return this.grounded;
+  }
+
+  get selectedWeapon(): WeaponId {
+    return this.weapon;
+  }
+
+  selectWeapon(next: WeaponId): void {
+    if (this.disposed || this.weapon === next) return;
+    this.weapon = next;
+    this.swapTimer = SWAP_SECONDS;
+    this.movementAudio?.playWeaponSwap();
   }
 
   get steppingLegsCount(): number {
@@ -205,6 +238,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       terrainRoll: m.terrainRollDeg,
       forwardAccel: m.forwardAccel,
       turnAccel: m.lateralTurnAccel,
+      skid: m.skid,
       suspension: m.grounded
         ? clamp(
             this.interpolatedPos.y -
@@ -216,6 +250,12 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
         : 0,
       traverse: this.stance.traverse,
       elevation: this.stance.elevation,
+      minigun: {
+        traverse: this.models.minigun.traverse,
+        elevation: this.models.minigun.elevation,
+        spin: this.minigun.spin,
+        firing: this.minigun.firing && this.minigunError < FIRING_ERROR && !this.downed,
+      },
       cables: [cable(this.grapples.left), cable(this.grapples.right)],
     };
   }
@@ -227,14 +267,24 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     if (down) {
       this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       this.grapples.reset();
+      this.minigun.reset();
       this.movementAudio?.stopContinuous();
     }
   }
 
-  resetToSpawn(seat = 0): void {
+  /** Where the gun in use points right now. */
+  get gunDirection(): THREE.Vector3 {
+    return this.tempMuzzleDir;
+  }
+
+  /** `at` replaces the usual starting line, for example inside a fortress. */
+  resetToSpawn(seat = 0, at?: Vector3Snapshot): void {
     this.downed = false;
+    this.minigun.reset();
+    this.swapTimer = this.faceTimer = this.gunShake = 0;
     const spawn = { ...ENGINE_CONFIG.playerProxy.spawnPosition };
-    if (seat > 0) {
+    if (at) Object.assign(spawn, at);
+    else if (seat > 0) {
       spawn.x = seat === 3 ? 0 : seat === 1 ? -2.7 : 2.7;
       spawn.z += seat === 3 ? 12 : 6;
     }
@@ -271,6 +321,8 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       velocityX: 0,
       velocityZ: 0,
       yawRateRadPerSec: 0,
+      turnRateRadPerSec: 0,
+      skid: 0,
       desiredHeadingRad: null,
       supportGroundY: 0,
       terrainPitchDeg: 0,
@@ -310,6 +362,24 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       if (right) this.grapples.right.toggle(this.rig.chassis, eye, aim);
     }
 
+    if (this.input.consumeFixedPress('swapWeapon'))
+      this.selectWeapon(this.weapon === 'cannon' ? 'minigun' : 'cannon');
+    if (this.input.consumeFixedPress('selectCannon')) this.selectWeapon('cannon');
+    if (this.input.consumeFixedPress('selectMinigun')) this.selectWeapon('minigun');
+    this.swapTimer = Math.max(0, this.swapTimer - fixedDt);
+    const fireRequested =
+      this.input.isActionPressed('primaryFire') || this.input.isActionHeld('primaryFire');
+    const aiming = this.input.isActionHeld('aim');
+    // The nose gun only swings so far, so the whole machine turns with it and
+    // the legs carry it sideways.
+    const gunning = this.weapon === 'minigun';
+    this.faceTimer =
+      gunning && (fireRequested || aiming)
+        ? FACE_SECONDS
+        : gunning
+          ? Math.max(0, this.faceTimer - fixedDt)
+          : 0;
+
     const result = this.movementSystem.step(
       this.physicsBody.rigidBody,
       this.physicsBody.collider,
@@ -319,6 +389,10 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
         boostHeld,
         jumpPressed,
         cameraYawRad: this.cameraController.yawRadians,
+        faceYawRad:
+          this.faceTimer > 0
+            ? Math.atan2(pos.x - this.aimPoint.x, pos.z - this.aimPoint.z)
+            : undefined,
       },
       fixedDt,
     );
@@ -346,24 +420,40 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       this.chassisYaw = dampAngleRadians(
         this.chassisYaw,
         result.desiredHeadingRad,
-        ENGINE_CONFIG.playerProxy.turnRateRadPerSec,
+        result.turnRateRadPerSec,
         fixedDt,
       );
     }
 
-    const fireRequested =
-      this.input.isActionPressed('primaryFire') || this.input.isActionHeld('primaryFire');
-    if (fireRequested && this.artillerySystem?.isReady) {
+    const armed = fireRequested && this.swapTimer <= 0;
+    if (armed && !gunning && this.artillerySystem?.isReady) {
       this.fireArtillery(result);
     }
+    this.stepMinigun(fixedDt, armed && gunning);
 
-    const aiming = this.input.isActionHeld('aim');
     const walkFovBoost =
       clamp(result.planarSpeed / ENGINE_CONFIG.playerProxy.baseMoveSpeedMps, 0, 1) * 1.8;
     const moveFov = result.boosting ? 7.2 : !result.grounded ? 3.2 : walkFovBoost;
     const adsFov = aiming ? ENGINE_CONFIG.camera.adsFovOffsetDeg : 0;
     const dynamicFov = moveFov * (aiming ? 0.35 : 1) + adsFov + this.cameraRecoilFovOffset;
     this.cameraController.setDynamicFovOffset(dynamicFov);
+  }
+
+  private stepMinigun(dt: number, trigger: boolean): void {
+    const wasHot = this.minigun.overheated;
+    const rounds = this.minigun.step(dt, trigger);
+    if (this.minigun.overheated && !wasHot) {
+      this.movementAudio?.playOverheat();
+      this.artillerySystem?.effects.ventSteam(this.models.minigun.aim.muzzle);
+    }
+    if (this.minigunError > FIRING_ERROR) return;
+    const spread = spreadFor(this.minigun.heat, this.input.isActionHeld('aim'));
+    for (let i = rounds; i > 0; i -= 1) {
+      const beat = this.minigun.roundsFired - i;
+      this.artillerySystem?.bullets.fire(this.models.minigun.aim, beat, spread);
+      this.gunShake = 1;
+      this.cameraController.addShake(0.013);
+    }
   }
 
   /** Fires main artillery from the barrel muzzle anchor with synchronized barrel/chassis/physics recoil. */
@@ -405,6 +495,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       this.tempMuzzleDir.x,
       this.tempMuzzleDir.y,
       this.tempMuzzleDir.z,
+      this.input.isActionHeld('aim') ? 0.72 : 1,
     );
     this.movementAudio?.playCannonFire();
     return true;
@@ -469,6 +560,11 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     this.cameraRecoilFovOffset = damp(this.cameraRecoilFovOffset, 0, 10.0, dt);
 
     this.movementAudio?.update(dt, this.latestMovement);
+    this.movementAudio?.setMinigun({
+      spin: this.minigun.spin,
+      firing: this.minigun.firing && this.minigunError < FIRING_ERROR,
+    });
+    this.gunShake = damp(this.gunShake, 0, 14, dt);
 
     // Drive analytical world-space foot IK, dual-mode walk/run gait, jump poses, and recoil rock.
     this.locomotionSystem.update(rig, {
@@ -486,14 +582,15 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       terrainRollDeg: this.latestMovement.terrainRollDeg,
       forwardAccel: this.downed ? 0 : this.latestMovement.forwardAccel,
       lateralTurnAccel: this.downed ? 0 : this.latestMovement.lateralTurnAccel,
+      skid: this.downed ? 0 : this.latestMovement.skid,
       landingImpactIntensity: this.downed ? 0 : impact,
       jumpPhase: this.downed ? 'none' : this.latestMovement.jumpPhase,
       jumpWindupProgress: this.downed ? 0 : this.latestMovement.jumpWindupProgress,
       verticalSpeedMps: this.downed ? 0 : this.latestMovement.verticalSpeedMps,
       groundClearanceMeters: this.downed ? 0 : this.latestMovement.groundClearanceMeters,
       gaitPhaseRad: phase,
-      recoilPitchDeg: this.recoilPitchDeg * rock,
-      recoilRollDeg: this.recoilRollDeg * rock,
+      recoilPitchDeg: this.recoilPitchDeg * rock + this.gunShake * (0.35 + Math.random() * 0.3),
+      recoilRollDeg: this.recoilRollDeg * rock + this.gunShake * (Math.random() - 0.5) * 0.4,
       recoilDropMeters: sink,
     });
     this.grapples.left.render(this.rig.chassis);
@@ -517,6 +614,11 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
         gunOffsetPxX: 0,
         gunOffsetPxY: 0,
         cannonReadyRatio: 1,
+        weapon: this.weapon,
+        minigunBurstRemaining: this.minigun.burstRemaining,
+        heat: 0,
+        overheated: false,
+        spin: 0,
       };
     }
 
@@ -557,10 +659,21 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     activeRig.setTurret(this.stance.traverse, this.stance.elevation, this.barrelRecoilMeters);
     this.object3D.updateMatrixWorld(true);
 
+    const noseGun = this.models.minigun;
+    const gunning = this.weapon === 'minigun';
+    if (gunning) this.minigunError = noseGun.aimAt(this.aimPoint, this.activeLod, dt);
+    else noseGun.rest(dt);
+    noseGun.pose(this.activeLod, this.minigun.spin, this.minigun.heat, dt);
+
     // Project where the physical muzzle will land so the HUD gunner circle tracks slew and depression limits.
-    this.rig.muzzleAnchor.getWorldPosition(this.tempMuzzlePos);
-    this.rig.muzzleAnchor.getWorldQuaternion(this.tempMuzzleQuat);
-    this.tempMuzzleDir.set(0, 0, -1).applyQuaternion(this.tempMuzzleQuat).normalize();
+    if (gunning) {
+      this.tempMuzzlePos.copy(noseGun.aim.muzzle);
+      this.tempMuzzleDir.copy(noseGun.aim.direction);
+    } else {
+      this.rig.muzzleAnchor.getWorldPosition(this.tempMuzzlePos);
+      this.rig.muzzleAnchor.getWorldQuaternion(this.tempMuzzleQuat);
+      this.tempMuzzleDir.set(0, 0, -1).applyQuaternion(this.tempMuzzleQuat).normalize();
+    }
 
     const aimTargetDist = Math.max(4, this.aimPoint.distanceTo(this.tempMuzzlePos));
     const barrelHit = this.physicsWorld.castRay(
@@ -577,7 +690,9 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     const barrelRange = barrelHit ? barrelHit.distance : aimTargetDist;
     const flightT = barrelRange / ARTILLERY_MUZZLE_SPEED_MPS;
     const gravityDrop =
-      barrelRange > 18 ? 0.5 * Math.abs(ENGINE_CONFIG.gravity.y) * flightT * flightT : 0;
+      !gunning && barrelRange > 18
+        ? 0.5 * Math.abs(ENGINE_CONFIG.gravity.y) * flightT * flightT
+        : 0;
 
     this.tempBarrelImpact.copy(this.tempMuzzlePos).addScaledVector(this.tempMuzzleDir, barrelRange);
     this.tempBarrelImpact.y -= gravityDrop;
@@ -590,7 +705,9 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     const gunOffsetPxY = clamp(rawOffsetY, -viewportHeight * 0.44, viewportHeight * 0.44);
 
     const aligned =
-      inFront && !aimResult.outOfElevationLimits && Math.hypot(rawOffsetX, rawOffsetY) <= 10;
+      inFront &&
+      (gunning ? this.minigunError < 0.03 : !aimResult.outOfElevationLimits) &&
+      Math.hypot(rawOffsetX, rawOffsetY) <= 10;
 
     return {
       grappleLeft: this.grapples.left.state,
@@ -598,11 +715,18 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       visible: this.cameraController.activeMode !== 'debug-orbit',
       aiming: this.cameraController.aimFactor > 0.2,
       aligned,
-      outOfElevationLimits: aimResult.outOfElevationLimits,
+      outOfElevationLimits: gunning
+        ? this.minigunError > FIRING_ERROR
+        : aimResult.outOfElevationLimits,
       rangeMeters: crosshairHit ? Math.round(aimTargetDist) : null,
       gunOffsetPxX,
       gunOffsetPxY,
       cannonReadyRatio: this.artillerySystem?.cooldownRatio ?? 1,
+      weapon: this.weapon,
+      minigunBurstRemaining: this.minigun.burstRemaining,
+      heat: this.minigun.heat,
+      overheated: this.minigun.overheated,
+      spin: this.minigun.spin,
     };
   }
 

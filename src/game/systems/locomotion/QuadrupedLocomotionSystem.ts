@@ -24,6 +24,8 @@ export interface QuadrupedLocomotionInput {
   readonly forwardAccel: number;
   readonly lateralTurnAccel: number;
   readonly landingImpactIntensity: number;
+  /** Above a quarter, the legs stop stepping and brace against the slide. */
+  readonly skid?: number;
   readonly jumpPhase?: JumpPhase;
   readonly jumpWindupProgress?: number;
   readonly verticalSpeedMps?: number;
@@ -61,6 +63,9 @@ export interface StepLiftEvent {
 
 interface LegStepState {
   touchedDown: boolean;
+  /** The sliding foot has come far enough to score another mark in the mud. */
+  scraped: boolean;
+  dragged: number;
   touchdownImpact: number;
   readonly plantedWorldPos: THREE.Vector3;
   readonly plantedNormal: THREE.Vector3;
@@ -81,8 +86,8 @@ interface LegStepState {
   outputYaw: number;
 }
 
-// One beat between successive pair lifts. The trot transfers weight at
-// touchdown. The bound has a brief suspension between fore and hind support.
+// One beat between successive pair lifts. Both gaits scuttle on diagonal
+// pairs. The sprint adds a moment with all four feet off the ground.
 const GAITS = {
   walk: {
     pairs: [
@@ -93,12 +98,17 @@ const GAITS = {
   },
   run: {
     pairs: [
-      ['FL', 'FR'],
-      ['RL', 'RR'],
+      ['FL', 'RR'],
+      ['FR', 'RL'],
     ],
     swingBeats: 1.48,
   },
 } as const;
+
+/** How far the legs ahead of a slide reach out to meet it, in metres. */
+const SKID_REACH = 0.42;
+const SKID_SPLAY = 0.13;
+const SCRAPE_METRES = 0.42;
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -108,7 +118,8 @@ function smoothstep(t: number): number {
 }
 
 /**
- * Dual-mode quadrupedal gait planner (diagonal trot walk + bounding gallop run)
+ * Spider-like gait planner: a low scuttle on diagonal pairs, a faster one with
+ * a flight phase for sprinting, and braced feet ploughing through a skid,
  * plus multi-stage jump kinematics (windup coil, launch kick, apex tuck, landing brace)
  * and Rapier terrain raycast foot-planting with hydraulic audio/imprint hooks.
  */
@@ -116,6 +127,8 @@ export class QuadrupedLocomotionSystem {
   onPlant?: (contact: FootPlant) => void;
   onFootTouchdown?: (event: FootTouchdownEvent) => void;
   onStepLift?: (event: StepLiftEvent) => void;
+  /** A braced foot ploughs along the ground. Called a few times per metre. */
+  onFootSlide?: (point: THREE.Vector3, strength: number) => void;
 
   private readonly physicsWorld: PhysicsWorld;
   private readonly excludeBody?: RAPIER.RigidBody;
@@ -137,6 +150,10 @@ export class QuadrupedLocomotionSystem {
   private lastStepMode: 'walk' | 'run' = 'walk';
   private runBlend = 0;
   private brace = 0;
+  private skid = 0;
+  private sliding = false;
+  private crouch = 0;
+  private idleTime = 0;
   private settleTime = 1;
   private settleStrength = 0;
   private bobCompression = 0;
@@ -151,6 +168,8 @@ export class QuadrupedLocomotionSystem {
 
     const makeState = (): LegStepState => ({
       touchedDown: false,
+      scraped: false,
+      dragged: 0,
       touchdownImpact: 0,
       plantedWorldPos: new THREE.Vector3(),
       plantedNormal: new THREE.Vector3(0, 1, 0),
@@ -233,7 +252,8 @@ export class QuadrupedLocomotionSystem {
     this.moving = false;
     this.lastStepMode = 'walk';
     this.runBlend = 0;
-    this.brace = 0;
+    this.brace = this.skid = this.crouch = 0;
+    this.sliding = false;
     this.settleTime = 1;
     this.settleStrength = 0;
     this.bobCompression = 0;
@@ -273,9 +293,13 @@ export class QuadrupedLocomotionSystem {
     this.tempYawQuat.setFromAxisAngle(UP, input.chassisYawRad);
 
     for (const id of LEG_IDS) {
-      this.states[id].touchedDown = false;
+      this.states[id].touchedDown = this.states[id].scraped = false;
       this.states[id].touchdownImpact = 0;
     }
+    const skid = input.grounded && jumpPhase !== 'windup' ? (input.skid ?? 0) : 0;
+    this.skid = damp(this.skid, skid, 20, dt);
+    this.crouch = damp(this.crouch, input.grounded ? smoothstep(speed / 7) : 0, 9, dt);
+    this.idleTime += dt;
 
     // Touchdown shock impact: snap all 4 feet wide onto sloped terrain and drive chassis squash.
     if (!this.wasGrounded && input.grounded) {
@@ -307,8 +331,13 @@ export class QuadrupedLocomotionSystem {
 
     if (input.grounded) {
       this.airChassisPitchDeg = damp(this.airChassisPitchDeg, 0, 14, dt);
-      this.updateGroundGait(rig, input, dt, speed, yawRate, mode, jumpPhase === 'windup');
+      if (skid > 0.25) this.slideFeet(rig, input, dt, speed);
+      else {
+        this.sliding = false;
+        this.updateGroundGait(rig, input, dt, speed, yawRate, mode, jumpPhase === 'windup');
+      }
     } else {
+      this.sliding = false;
       this.beatsUntilLift = 0;
       this.moving = false;
       // Airborne multi-stage jump kinematics: launch kick -> apex tuck -> descent brace.
@@ -378,8 +407,12 @@ export class QuadrupedLocomotionSystem {
     }
 
     // Build unified chassis posture from terrain slopes, inertia, gait wave, windup crouch, and recoil.
-    const accelPitchDeg = clamp(input.forwardAccel * 0.22, -3.5, 3.5);
-    const turnRollDeg = clamp(-input.lateralTurnAccel * 0.25, -4.5, 4.5);
+    const accelPitchDeg = clamp(input.forwardAccel * 0.34, -6.2, 5);
+    const turnRollDeg = clamp(-input.lateralTurnAccel * 0.46, -8, 8);
+    // Standing still, the suspension never quite rests.
+    const idle = (1 - this.crouch) * (1 - this.brace);
+    const idlePitchDeg = idle * 0.22 * Math.sin(this.idleTime * 1.7);
+    const idleRollDeg = idle * 0.3 * Math.sin(this.idleTime * 1.13);
 
     this.lastPhase = input.gaitPhaseRad;
 
@@ -394,7 +427,7 @@ export class QuadrupedLocomotionSystem {
       rl = arc('RL'),
       rr = arc('RR');
     const swingBalanceRoll = (fr - fl) * 0.85 + (rr - rl) * 0.25;
-    const stridePitchWaveDeg = (fl + fr - rl - rr) * 1.1 - 2.1 * this.runBlend;
+    const stridePitchWaveDeg = (fl + fr - rl - rr) * 1.1 - 3.1 * this.runBlend;
 
     const windupPitchDeg = jumpPhase === 'windup' ? -2.4 * windup : 0;
     const recoilPitch = input.recoilPitchDeg ?? 0;
@@ -406,6 +439,7 @@ export class QuadrupedLocomotionSystem {
       input.suspensionCompressionMeters -
       this.bobCompression -
       recoilDrop -
+      this.crouch * 0.055 -
       this.brace * 0.19 -
       0.127 * rebound -
       windup * 0.082;
@@ -418,8 +452,10 @@ export class QuadrupedLocomotionSystem {
       this.landingRecoilPitchDeg -
       3.8 * this.brace -
       3.5 * rebound +
+      idlePitchDeg +
       recoilPitch;
-    const totalRollDeg = input.terrainRollDeg + turnRollDeg + swingBalanceRoll + recoilRoll;
+    const totalRollDeg =
+      input.terrainRollDeg + turnRollDeg + swingBalanceRoll + idleRollDeg + recoilRoll;
 
     const feetTargets = {} as Record<LegId, WorldFootTarget>;
     for (const id of LEG_IDS) {
@@ -443,7 +479,7 @@ export class QuadrupedLocomotionSystem {
     if (input.grounded) {
       for (const { leg, sole } of rig.links) {
         const state = this.states[leg.id];
-        if (!state.touchedDown) continue;
+        if (!state.touchedDown && !state.scraped) continue;
         const matrix = leg.foot.matrixWorld.elements;
         const geometry =
           sole instanceof THREE.Mesh ? (sole.geometry as THREE.BufferGeometry) : undefined;
@@ -464,7 +500,7 @@ export class QuadrupedLocomotionSystem {
           hit.collider.collisionGroups() === COLLISION_GROUPS.TERRAIN &&
           hit.normal.y >= 0.55;
 
-        if (this.onFootTouchdown) {
+        if (this.onFootTouchdown && state.touchedDown) {
           this.onFootTouchdown({
             leg: leg.id,
             mode: state.stepMode,
@@ -533,6 +569,76 @@ export class QuadrupedLocomotionSystem {
     }
   }
 
+  /** All four feet stay down, spread against the direction of travel. */
+  private slideFeet(
+    rig: KestrelRig,
+    input: QuadrupedLocomotionInput,
+    dt: number,
+    speed: number,
+  ): void {
+    const pace = Math.max(0.1, Math.hypot(input.velocityX, input.velocityZ));
+    const cos = Math.cos(input.chassisYawRad);
+    const sin = Math.sin(input.chassisYawRad);
+    const alongX = (cos * input.velocityX - sin * input.velocityZ) / pace;
+    const alongZ = (sin * input.velocityX + cos * input.velocityZ) / pace;
+    const settle = 1 - Math.exp(-19 * dt);
+    const moved = Math.hypot(this.travel.x, this.travel.z);
+    for (const { leg, restSoleLocal } of rig.links) {
+      const s = this.states[leg.id];
+      const facing =
+        (restSoleLocal.x * alongX + restSoleLocal.z * alongZ) /
+        Math.hypot(restSoleLocal.x, restSoleLocal.z);
+      const reach = this.skid * SKID_REACH * clamp(facing * 1.5, -0.2, 1);
+      this.tempLocalOffset
+        .copy(restSoleLocal)
+        .add(this.tempRayHitPos.set(alongX * reach, 0, alongZ * reach));
+      this.tempLocalOffset.x += Math.sign(restSoleLocal.x) * SKID_SPLAY * this.skid;
+      this.computeIdealWorldFoot(
+        this.tempLocalOffset,
+        input.rootPosition,
+        this.tempYawQuat,
+        this.tempIdealWorld,
+      );
+      s.outputSolePos.add(this.travel);
+      s.outputSolePos.x += (this.tempIdealWorld.x - s.outputSolePos.x) * settle;
+      s.outputSolePos.z += (this.tempIdealWorld.z - s.outputSolePos.z) * settle;
+      this.sampleGroundAt(
+        s.outputSolePos.x,
+        s.outputSolePos.z,
+        input.rootPosition.y,
+        this.tempRayHitPos,
+        this.tempRayHitNorm,
+      );
+      // A leg caught in mid-step stabs straight down into the ground.
+      s.outputSolePos.y = Math.max(
+        this.tempRayHitPos.y,
+        s.outputSolePos.y - (2.6 + s.stepLiftHeight * 6) * dt,
+      );
+      const down = s.outputSolePos.y - this.tempRayHitPos.y < 0.01;
+      if (down && s.isStepping) {
+        s.touchedDown = true;
+        s.touchdownImpact = 0.5;
+        s.isStepping = false;
+      }
+      if (!down && !this.sliding) s.isStepping = true;
+      s.stepProgress = 1;
+      s.outputNormal.lerp(this.tempRayHitNorm, settle).normalize();
+      s.outputYaw += wrapAngleRadians(input.chassisYawRad - s.outputYaw) * settle;
+      s.swingToePitchDeg = damp(s.swingToePitchDeg, 0, 20, dt);
+      s.plantedWorldPos.copy(s.outputSolePos);
+      s.plantedNormal.copy(s.outputNormal);
+      s.dragged += moved;
+      if (down && s.dragged > SCRAPE_METRES) {
+        s.dragged %= SCRAPE_METRES;
+        s.scraped = true;
+        this.onFootSlide?.(s.outputSolePos, clamp(speed / 16, 0.12, 1));
+      }
+    }
+    this.sliding = true;
+    this.moving = false;
+    this.beatsUntilLift = 0.25;
+  }
+
   private updateGroundGait(
     rig: KestrelRig,
     input: QuadrupedLocomotionInput,
@@ -598,8 +704,8 @@ export class QuadrupedLocomotionSystem {
           s.stepProgress = clamp(-this.beatsUntilLift / s.swingBeats, 0, 0.8);
           s.stepMode = mode;
           s.stepLiftHeight = running
-            ? 0.4
-            : 0.12 + 0.15 * clamp(speed / cfg.baseMoveSpeedMps, 0, 1);
+            ? 0.46
+            : 0.14 + 0.21 * clamp(speed / cfg.baseMoveSpeedMps, 0, 1);
           if (first) s.stepLiftHeight *= 0.65;
           s.startYaw = s.outputYaw;
           s.stepStartPos.copy(s.outputSolePos);
@@ -716,14 +822,15 @@ export class QuadrupedLocomotionSystem {
         s.targetYaw = input.chassisYawRad + yawLead;
       }
 
-      const t = smoothstep(p);
-      const arc = Math.sin(Math.PI * p) ** 2;
+      // The foot snaps up, carries across high and stabs back down.
+      const t = smoothstep(p / 0.94);
+      const arc = smoothstep(p / 0.36) * (1 - smoothstep((p - 0.58) / 0.42));
       const rise = Math.abs(s.stepTargetPos.y - s.stepStartPos.y);
       s.outputSolePos.lerpVectors(s.stepStartPos, s.stepTargetPos, t);
       s.outputSolePos.y += arc * (s.stepLiftHeight * (1 - 0.56 * this.brace) + rise * 0.45);
       const side = leg.id === 'FL' || leg.id === 'RL' ? -1 : 1;
       this.tempLocalOffset
-        .set(side * (running ? 0.14 : 0.055) * arc, 0, 0)
+        .set(side * (running ? 0.2 : 0.1) * arc, 0, 0)
         .applyQuaternion(this.tempYawQuat);
       s.outputSolePos.add(this.tempLocalOffset);
       s.outputNormal.lerpVectors(s.stepStartNormal, s.stepTargetNormal, t).normalize();

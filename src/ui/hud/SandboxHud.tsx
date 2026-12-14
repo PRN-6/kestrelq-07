@@ -1,46 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { unitName } from '@/game/entities/mech/KestrelRig';
 import { inviteUrlFor } from '@/game/net/invite';
 import { MAX_PLAYERS } from '@/game/net/messages';
 import { useGameStore } from '@/stores/useGameStore';
-import { useSettingsStore } from '@/stores/useSettingsStore';
-import type { GrappleState, ReticleTelemetry } from '@/types/engine';
-import { CombatReadout, DefenseReadout, HostileCount, SectorReadout } from '@/ui/hud/CombatReadout';
-
-const grappleLabels: Record<GrappleState, string> = {
-  ready: 'Ready',
-  flying: 'Firing',
-  attached: 'Latched',
-  pulling: 'Pulling',
-  miss: 'Miss',
-};
-
-function showGrapple(el: HTMLSpanElement | null, state: GrappleState) {
-  if (!el || el.dataset.state === state) return;
-  el.dataset.state = state;
-  el.textContent = grappleLabels[state];
-  el.style.color =
-    state === 'attached'
-      ? '#b2d890'
-      : state === 'ready'
-        ? '#a4a79d'
-        : state === 'miss'
-          ? '#ed8466'
-          : '#ffc362';
-}
+import type { ReticleTelemetry } from '@/types/engine';
+import { CombatReadout, DefenseReadout } from '@/ui/hud/CombatReadout';
+import { SiegeHud } from '@/ui/hud/SiegeHud';
+import { WeaponReadout } from '@/ui/hud/WeaponReadout';
+import './SandboxHud.css';
 
 export function SandboxHud() {
   const engine = useGameStore((s) => s.engineInstance);
-  const pointerLocked = useGameStore((s) => s.pointerLocked);
   const cameraMode = useGameStore((s) => s.cameraMode);
-  const debugVisible = useGameStore((s) => s.debugVisible);
-  const stats = useGameStore((s) => s.stats);
   const room = useGameStore((s) => s.room);
-  const toggleDebugVisible = useGameStore((s) => s.toggleDebugVisible);
-  const physicsDebug = useSettingsStore((s) => s.physicsDebug);
-  const updateSettings = useSettingsStore((s) => s.updateSettings);
-  const [copiedInvite, setCopiedInvite] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const reticleFrameRef = useRef<HTMLDivElement>(null);
   const adsCornersRef = useRef<HTMLDivElement>(null);
@@ -50,24 +23,15 @@ export function SandboxHud() {
   const rangeTextRef = useRef<HTMLSpanElement>(null);
   const adsTagRef = useRef<HTMLSpanElement>(null);
   const elevWarnRef = useRef<HTMLSpanElement>(null);
-  const leftCable = useRef<HTMLSpanElement>(null);
-  const rightCable = useRef<HTMLSpanElement>(null);
-  const pullHint = useRef<HTMLSpanElement>(null);
-
   useEffect(() => {
     if (!engine) {
       return;
     }
 
     const syncReticle = (r: ReticleTelemetry) => {
-      showGrapple(leftCable.current, r.grappleLeft);
-      showGrapple(rightCable.current, r.grappleRight);
-      if (pullHint.current) {
-        pullHint.current.hidden = r.grappleLeft !== 'attached' && r.grappleRight !== 'attached';
-      }
       if (reticleFrameRef.current) {
-        const kickScale =
-          r.cannonReadyRatio < 0.99 ? 1 + (1 - r.cannonReadyRatio) * 0.22 : r.aiming ? 0.84 : 1;
+        const kick = r.weapon === 'minigun' ? r.heat * 0.4 : (1 - r.cannonReadyRatio) * 0.22;
+        const kickScale = kick > 0.003 ? 1 + kick : r.aiming ? 0.84 : 1;
         reticleFrameRef.current.style.transform = `translate3d(-50%, -50%, 0) scale(${kickScale.toFixed(3)})`;
       }
       if (adsCornersRef.current) {
@@ -81,15 +45,19 @@ export function SandboxHud() {
         gunSightRef.current.style.opacity = r.visible ? '1' : '0';
       }
       if (gunRingRef.current) {
-        gunRingRef.current.style.color = r.aligned
-          ? 'rgba(135, 153, 116, 0.92)'
-          : 'rgba(212, 148, 42, 0.95)';
+        gunRingRef.current.style.color = r.aligned ? '#88efdc' : '#ffc36a';
         gunRingRef.current.style.transform = r.aligned ? 'scale(0.86)' : 'scale(1.06)';
       }
       if (reloadFillRef.current) {
-        reloadFillRef.current.style.width = `${Math.round(r.cannonReadyRatio * 100)}%`;
+        const gunning = r.weapon === 'minigun';
+        const fill = gunning ? 1 - r.heat : r.cannonReadyRatio;
+        reloadFillRef.current.style.width = `${Math.round(fill * 100)}%`;
         reloadFillRef.current.style.backgroundColor =
-          r.cannonReadyRatio >= 0.99 ? '#6a7a5a' : '#d4942a';
+          r.overheated && gunning
+            ? '#e2603a'
+            : fill >= (gunning ? 0.35 : 0.99)
+              ? '#88efdc'
+              : '#ffc36a';
       }
       if (rangeTextRef.current) {
         rangeTextRef.current.textContent = r.rangeMeters !== null ? `${r.rangeMeters} M` : '--- M';
@@ -119,174 +87,84 @@ export function SandboxHud() {
     };
   }, [engine]);
 
-  const cannonReadyRatio = stats?.cannonReadyRatio ?? 1;
-  const cannonReady = cannonReadyRatio >= 0.99;
+  const copyInvite = () => {
+    if (!room.code) return;
+    void navigator.clipboard?.writeText(inviteUrlFor(room.code)).then(() => {
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 1800);
+    });
+  };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
-      {/* Top tactical bar */}
-      <div className="flex items-start justify-between gap-4">
-        {/* The cabin's own displays carry these readings in first person. */}
-        <div className="flex flex-col items-start gap-2">
-          <div
-            className={`border border-[#353d37] bg-[#0d0f0e]/85 px-3 py-2 font-mono text-[11px] uppercase ${
-              cameraMode === 'cockpit' ? 'invisible' : ''
-            }`}
-          >
-            <div className="flex items-center gap-2 text-[#e6e4dc]">
-              <span className="h-2 w-2 bg-[#6a7a5a]" />
-              <span>
-                {room.active
-                  ? `CO-OP // ROOM ${room.code} • ${room.players.length}/${MAX_PLAYERS} (${room.isHost ? 'HOST' : 'SQUAD'})`
-                  : `ENGINEERING SANDBOX // ${unitName}`}
-              </span>
-            </div>
-            <div className="mt-1 flex flex-wrap gap-3 text-[10px] text-[#7f8078]">
-              <span>
-                CAM:{' '}
-                <strong className="text-[#d4942a]">
-                  {cameraMode === 'third-person' ? '3P FOLLOW' : 'DEBUG ORBIT'}
-                </strong>
-              </span>
-              <span>
-                VEL:{' '}
-                <strong className="text-[#879974]">
-                  {(stats?.playerSpeedMps ?? 0).toFixed(1)} M/S
-                </strong>
-              </span>
-              <span>
-                57MM:{' '}
-                <strong className={cannonReady ? 'text-[#879974]' : 'text-[#d4942a]'}>
-                  {cannonReady ? 'READY' : `RELOAD ${Math.round(cannonReadyRatio * 100)}%`}
-                </strong>
-              </span>
-              {engine && <HostileCount engine={engine} />}
-              {engine && <SectorReadout engine={engine} />}
-              <span>
-                INPUT:{' '}
-                <strong className={pointerLocked ? 'text-[#879974]' : 'text-[#b8b6ad]'}>
-                  {pointerLocked ? 'POINTER LOCKED' : 'RMB AIM / LMB FIRE'}
-                </strong>
-              </span>
-            </div>
-          </div>
-
-          {room.active && cameraMode !== 'cockpit' && (
-            <div className="w-56 border border-[#353d37] bg-[#0d0f0e]/85 px-2.5 py-2 font-mono text-[10px] uppercase">
-              <div className="mb-1 flex justify-between text-[#7f8078]">
-                <span>Squad</span>
-                <span>{room.code}</span>
-              </div>
-              <div className="space-y-1.5">
-                {room.players.map((p) => (
-                  <div key={p.id} className="space-y-0.5">
-                    <div className="flex items-center justify-between gap-2 text-[#e6e4dc]">
-                      <span className="truncate">
-                        {p.name}
-                        {p.id === 0 ? ' [H]' : ''}
-                      </span>
-                      <span className={p.down ? 'text-[#ff9673]' : 'text-[#60dfc3]'}>
-                        {p.down ? 'DOWN' : `${p.hull}%`}
-                      </span>
-                    </div>
-                    <div className="h-[3px] bg-[#252b27]">
-                      <div
-                        className="h-full transition-[width] duration-150"
-                        style={{
-                          width: `${p.hull}%`,
-                          backgroundColor: p.down ? '#ff9673' : '#60dfc3',
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Interactive control pills (pointer-events-auto) */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 font-mono text-[10px] uppercase">
+    <div
+      className="flight-hud pointer-events-none fixed inset-0 z-20 select-none"
+      data-camera={cameraMode}
+    >
+      <div className="hud-top-right">
+        <div className="hud-actions">
           {room.active && room.code && (
             <button
               type="button"
-              onClick={() => {
-                if (!room.code) return;
-                void navigator.clipboard?.writeText(inviteUrlFor(room.code)).then(() => {
-                  setCopiedInvite(true);
-                  window.setTimeout(() => setCopiedInvite(false), 1800);
-                });
-              }}
-              className="cursor-pointer border border-[#6a7a5a] bg-[#1a2218]/90 px-2.5 py-1.5 text-[#b7d19b] hover:bg-[#243020]"
+              onClick={copyInvite}
+              title="Copy room invite link"
+              className="hud-pill hud-pill-coop"
             >
-              {copiedInvite ? 'Invite Copied' : `Invite (${room.code})`}
+              {copiedInvite
+                ? 'Invite Copied'
+                : `Room ${room.code} · ${room.players.length}/${MAX_PLAYERS}`}
             </button>
           )}
           <button
             type="button"
-            onClick={() => engine?.returnToMainMenu()}
-            className="cursor-pointer border border-[#9c6c25] bg-[#241c12]/90 px-2.5 py-1.5 text-[#e8aa42]"
-          >
-            {room.active ? 'Leave Room' : 'Inspect mech'}
-          </button>
-          {!pointerLocked && cameraMode !== 'debug-orbit' && (
-            <button
-              type="button"
-              onClick={() => engine?.requestPointerLock()}
-              className="cursor-pointer border border-[#9c6c25] bg-[#241c12]/90 px-2.5 py-1.5 text-[#e8aa42] hover:bg-[#362918]"
-            >
-              Lock Cursor
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => engine?.toggleCockpit()}
-            aria-pressed={cameraMode === 'cockpit'}
-            className={`cursor-pointer border px-2.5 py-1.5 ${
-              cameraMode === 'cockpit'
-                ? 'border-[#9c6c25] bg-[#271e12]/90 text-[#e8aa42]'
-                : 'border-[#353d37] bg-[#141816]/90 text-[#b8b6ad] hover:border-[#6a7a5a] hover:text-[#e6e4dc]'
-            }`}
-          >
-            [V] Cockpit
-          </button>
-          <button
-            type="button"
-            onClick={() => engine?.toggleCameraMode()}
-            className="cursor-pointer border border-[#353d37] bg-[#141816]/90 px-2.5 py-1.5 text-[#b8b6ad] hover:border-[#6a7a5a] hover:text-[#e6e4dc]"
-          >
-            [C] Camera
-          </button>
-          <button
-            type="button"
-            onClick={toggleDebugVisible}
-            className={`cursor-pointer border px-2.5 py-1.5 ${
-              debugVisible
-                ? 'border-[#6a7a5a] bg-[#222a20]/90 text-[#e6e4dc]'
-                : 'border-[#353d37] bg-[#141816]/90 text-[#b8b6ad]'
-            }`}
-          >
-            [F3] Telemetry
-          </button>
-          <button
-            type="button"
-            onClick={() => updateSettings({ physicsDebug: !physicsDebug })}
-            className={`cursor-pointer border px-2.5 py-1.5 ${
-              physicsDebug
-                ? 'border-[#9c6c25] bg-[#271e12]/90 text-[#e8aa42]'
-                : 'border-[#353d37] bg-[#141816]/90 text-[#b8b6ad]'
-            }`}
-          >
-            [F4] Colliders
-          </button>
-          <button
-            type="button"
+            aria-label="Pause or exit menu"
+            title="Pause / Exit (Esc)"
             onClick={() => engine?.pause()}
-            className="cursor-pointer border border-[#353d37] bg-[#141816]/90 px-2.5 py-1.5 text-[#b8b6ad] hover:border-[#d4942a] hover:text-[#e6e4dc]"
+            className="hud-pill"
           >
-            [ESC] Pause
+            Menu
+          </button>
+          <button
+            type="button"
+            aria-label="System settings"
+            title="System settings"
+            onClick={() => engine?.openSettings()}
+            className="hud-settings"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10 2h4l.55 2.25 1.46.6 1.98-1.2 2.36 2.36-1.2 1.98.6 1.46L22 10v4l-2.25.55-.6 1.46 1.2 1.98-2.36 2.36-1.98-1.2-1.46.6L14 22h-4l-.55-2.25-1.46-.6-1.98 1.2-2.36-2.36 1.2-1.98-.6-1.46L2 14v-4l2.25-.55.6-1.46-1.2-1.98 2.36-2.36 1.98 1.2 1.46-.6Z" />
+              <circle cx="12" cy="12" r="3.5" />
+            </svg>
           </button>
         </div>
+
+        {room.active && cameraMode !== 'cockpit' && (
+          <div className="hud-squad" aria-label="Squad status">
+            {room.players.map((p) => (
+              <div key={p.id} className="hud-squad-row">
+                <div className="hud-squad-meta">
+                  <span>
+                    {p.name}
+                    {p.id === 0 ? ' [H]' : ''}
+                  </span>
+                  <b className={p.down ? 'is-down' : ''}>{p.down ? 'DOWN' : `${p.hull}%`}</b>
+                </div>
+                <div className="hud-squad-bar">
+                  <span
+                    className={p.down ? 'is-down' : ''}
+                    style={{ transform: `scaleX(${p.hull / 100})` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Center tactical command reticle + ADS zoom framing + live 3D gun-bore sight */}
@@ -351,7 +229,7 @@ export function SandboxHud() {
                 strokeOpacity="0.48"
               />
               {/* Pinpoint center pip */}
-              <circle cx="0" cy="0" r="1.25" fill="#d4942a" />
+              <circle cx="0" cy="0" r="1.25" fill="#ffc36a" />
             </svg>
           </div>
 
@@ -371,7 +249,7 @@ export function SandboxHud() {
               <path
                 d="M2 22 V2 H22 M266 2 H286 V22 M2 186 V206 H22 M266 206 H286 V186"
                 fill="none"
-                stroke="#879974"
+                stroke="#88efdc"
                 strokeWidth="1.25"
                 strokeOpacity="0.72"
               />
@@ -383,16 +261,16 @@ export function SandboxHud() {
             <div className="mx-auto h-[2px] w-7 bg-[#0d0f0e]/85">
               <div
                 ref={reloadFillRef}
-                className="h-full bg-[#6a7a5a] transition-[width] duration-75"
+                className="h-full bg-[#88efdc] transition-[width] duration-75"
                 style={{ width: '100%' }}
               />
             </div>
             <div className="mt-1 flex items-center justify-center gap-1.5 font-mono text-[9px] tracking-[0.12em] text-[#e6e4dc]/85 uppercase drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-              <span ref={adsTagRef} className="hidden text-[#879974]">
+              <span ref={adsTagRef} className="hidden text-[#88efdc]">
                 OPTIC
               </span>
               <span ref={rangeTextRef}>--- M</span>
-              <span ref={elevWarnRef} className="hidden text-[#d4942a]">
+              <span ref={elevWarnRef} className="hidden text-[#ffc36a]">
                 ELV
               </span>
             </div>
@@ -406,7 +284,7 @@ export function SandboxHud() {
           >
             <div
               ref={gunRingRef}
-              className="text-[#879974] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] transition-[color,transform] duration-75"
+              className="text-[#88efdc] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] transition-[color,transform] duration-75"
             >
               <svg
                 aria-hidden="true"
@@ -433,37 +311,13 @@ export function SandboxHud() {
       )}
 
       {engine && <DefenseReadout engine={engine} />}
-
+      {engine && <WeaponReadout engine={engine} />}
+      {engine && <SiegeHud engine={engine} />}
       {notice && (
-        <div
-          role="status"
-          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 border border-[#455447] bg-[#0d1210]/92 px-3 py-1 font-mono text-[11px] tracking-wider text-[#b7f5ed] uppercase"
-        >
+        <div role="status" className="hud-notice">
           {notice}
         </div>
       )}
-
-      {/* Bottom tactical controls footer */}
-      <div
-        className={`flex flex-col items-start gap-1.5 ${cameraMode === 'cockpit' ? 'invisible' : ''}`}
-      >
-        <div className="flex items-center gap-3 border border-[#353d37] bg-[#0d0f0e]/90 px-3 py-2 font-mono text-[11px] tracking-wider text-[#e6e4dc] uppercase">
-          <span className="text-[#d4942a]">Grapple</span>
-          <span>
-            [Q] L <span ref={leftCable}>Ready</span>
-          </span>
-          <span className="border-l border-[#464e46] pl-3">
-            [E] R <span ref={rightCable}>Ready</span>
-          </span>
-          <span ref={pullHint} hidden className="text-[#ffc362]">
-            [Space] Pull
-          </span>
-        </div>
-        <div className="border border-[#252b27] bg-[#0d0f0e]/80 px-3 py-1.5 font-mono text-[10px] tracking-[0.08em] text-[#7f8078] uppercase">
-          WASD MOVE &bull; RMB AIM &bull; LMB FIRE &bull; SHIFT BOOST &bull; SPACE JUMP &bull; MOUSE
-          LOOK / WHEEL &bull; V COCKPIT &bull; C CAMERA &bull; F3 DEBUG &bull; ESC PAUSE
-        </div>
-      </div>
     </div>
   );
 }

@@ -9,6 +9,8 @@ import {
   QuadrupedLocomotionSystem,
   type FootTouchdownEvent,
 } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
+import type { MinigunAim } from '@/game/entities/mech/MinigunRig';
+import { ROUNDS_PER_SECOND } from '@/game/systems/combat/Minigun';
 import { GrappleSystem } from '@/game/systems/movement/GrappleSystem';
 import type { Vector3Snapshot } from '@/types/engine';
 import type { MechState, RoomPlayer } from './messages';
@@ -63,6 +65,9 @@ function nameplate() {
 export interface RemotePilotHooks {
   onPlant?: QuadrupedLocomotionSystem['onPlant'];
   onFootTouchdown?: (position: THREE.Vector3, event: FootTouchdownEvent) => void;
+  onFootSlide?: (point: THREE.Vector3, vx: number, vz: number, strength: number) => void;
+  /** One minigun round left the barrels. */
+  onRound?: (aim: MinigunAim, beat: number, heat: number) => void;
 }
 
 export class RemotePilot {
@@ -77,6 +82,12 @@ export class RemotePilot {
   private lastHeard = -Infinity;
   private recoil = 0;
   private hull = 100;
+  private heat = 0;
+  private roundsDue = 0;
+  private beat = 0;
+  private readonly velocity = new THREE.Vector2();
+  private readonly gunAim = new THREE.Vector3();
+  private readonly gunTurn = new THREE.Quaternion();
   readonly body: RAPIER.RigidBody;
   lastShot = -Infinity;
 
@@ -86,7 +97,7 @@ export class RemotePilot {
     private readonly physics: PhysicsWorld,
     assets: AssetManager,
     fallback: KestrelModels,
-    hooks?: RemotePilotHooks,
+    private readonly hooks?: RemotePilotHooks,
   ) {
     this.root.name = 'Ally • ' + pilot.name;
     this.root.visible = false;
@@ -117,6 +128,8 @@ export class RemotePilot {
           if (this.root.visible) hooks.onFootTouchdown?.(this.root.position, ev);
         }
       : undefined;
+    this.legs.onFootSlide = (point, strength) =>
+      hooks?.onFootSlide?.(point, this.velocity.x, this.velocity.y, strength);
     this.grapples = new GrappleSystem(scene, physics);
     const urls = pilot.mech === 'q07' ? KESTREL_URLS : M1A4_URLS;
     void KestrelModels.load(assets, [urls[1]!])
@@ -143,6 +156,13 @@ export class RemotePilot {
   getPosition(): Vector3Snapshot {
     const pos = this.body.translation();
     return { x: pos.x, y: pos.y, z: pos.z };
+  }
+
+  /** Where its main gun points, as drawn on this screen. */
+  get gunDirection(): THREE.Vector3 | null {
+    if (!this.model || !this.root.visible) return null;
+    const { muzzleAnchor } = this.model.rig.handles;
+    return this.gunAim.set(0, 0, -1).applyQuaternion(muzzleAnchor.getWorldQuaternion(this.gunTurn));
   }
 
   receive(state: MechState, at: number, now: number) {
@@ -172,6 +192,7 @@ export class RemotePilot {
     this.root.visible = true;
     this.root.position.fromArray(s.position);
     this.root.rotation.y = s.yaw;
+    this.velocity.set(s.velocityX, s.velocityZ);
     this.root.updateMatrixWorld(true);
     const rig = this.model.rig;
     const distance = this.root.position.distanceTo(eye);
@@ -192,6 +213,7 @@ export class RemotePilot {
       terrainRollDeg: s.terrainRoll,
       forwardAccel: s.forwardAccel,
       lateralTurnAccel: s.turnAccel,
+      skid: s.down ? 0 : s.skid,
       landingImpactIntensity: 0,
       jumpPhase: s.jumpPhase,
       jumpWindupProgress: s.windup,
@@ -203,6 +225,7 @@ export class RemotePilot {
       recoilDropMeters: this.recoil * 0.4,
     });
     rig.setTurret(s.traverse, s.elevation, this.recoil);
+    this.updateMinigun(s, dt);
     this.recoil = Math.max(0, this.recoil - dt);
     const cables = [this.grapples.left, this.grapples.right];
     s.cables.forEach(({ state, anchor }, i) => {
@@ -213,6 +236,18 @@ export class RemotePilot {
         line.render(rig.handles.chassis, anchor);
       }
     });
+  }
+  private updateMinigun(s: MechState, dt: number) {
+    const gun = this.model!.minigun;
+    const firing = s.minigun.firing && !s.down;
+    this.heat = THREE.MathUtils.clamp(this.heat + (firing ? dt / 5 : -dt / 3), 0, 1);
+    gun.traverse = s.minigun.traverse;
+    gun.elevation = s.minigun.elevation;
+    gun.pose(this.model!.lod, s.minigun.spin, this.heat, dt);
+    // Rebuild the burst here: sending every round would swamp the connection.
+    this.roundsDue = firing ? Math.min(6, this.roundsDue + dt * ROUNDS_PER_SECOND) : 0;
+    for (; this.roundsDue >= 1; this.roundsDue -= 1)
+      this.hooks?.onRound?.(gun.aim, this.beat++, this.heat);
   }
   private hide() {
     this.root.visible = false;
@@ -230,6 +265,7 @@ export class RemotePilot {
   dispose() {
     this.disposed = true;
     this.root.removeFromParent();
+    this.model?.minigun.dispose();
     this.grapples.dispose();
     this.label?.dispose();
     this.physics.removeRigidBody(this.body);

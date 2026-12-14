@@ -11,6 +11,8 @@ function selectEngineSettings(
   state: ReturnType<typeof useSettingsStore.getState>,
 ): EngineSettingsPayload {
   return {
+    timeOfDay: state.timeOfDay,
+    weather: state.weather,
     qualityPreset: state.qualityPreset,
     resolutionScale: state.resolutionScale,
     exposure: state.exposure,
@@ -63,6 +65,9 @@ export function EngineHost({ rebootToken }: EngineHostProps) {
       }),
       engine.events.on('physicsDebug:changed', ({ enabled }) => {
         useSettingsStore.getState().updateSettings({ physicsDebug: enabled });
+      }),
+      engine.events.on('world:changed', (modes) => {
+        useSettingsStore.getState().updateSettings(modes);
       }),
       engine.events.on('room:changed', (room) => {
         const store = useGameStore.getState();

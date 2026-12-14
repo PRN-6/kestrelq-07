@@ -15,12 +15,23 @@ export function strideFrequency(speed: number, running: boolean): number {
     : cfg.walkStrideFreqHz * clamp(speed / cfg.baseMoveSpeedMps, 0.4, 1.15);
 }
 
+/** Faster than this, letting go or reversing breaks the feet loose. */
+const SKID_ENTRY_MPS = 10.4;
+const SKID_EXIT_MPS = 2.4;
+/** Braking of four dragged feet, and their push into a new direction, in m/s². */
+const SKID_FRICTION = 30;
+const SKID_DRIVE = 42;
+const RECOIL_FRICTION = 11;
+const RECOIL_SLIDE_SECONDS = 0.5;
+
 export interface ProxyMovementCommand {
   readonly moveX: number;
   readonly moveY: number;
   readonly boostHeld: boolean;
   readonly jumpPressed: boolean;
   readonly cameraYawRad: number;
+  /** Keeps the nose on this heading while the legs go wherever they are told. */
+  readonly faceYawRad?: number;
 }
 
 export interface ProxyMovementResult {
@@ -38,6 +49,9 @@ export interface ProxyMovementResult {
   readonly velocityX: number;
   readonly velocityZ: number;
   readonly yawRateRadPerSec: number;
+  readonly turnRateRadPerSec: number;
+  /** 0 while the feet grip, up to 1 while all four plough through the dirt. */
+  readonly skid: number;
   readonly desiredHeadingRad: number | null;
   readonly supportGroundY: number;
   readonly terrainPitchDeg: number;
@@ -84,6 +98,9 @@ export class ProxyMovementSystem {
   private forwardAccel = 0;
   private lateralTurnAccel = 0;
   private recoilSquashMeters = 0;
+  private skidding = false;
+  private skid = 0;
+  private recoilSlide = 0;
 
   constructor(
     physicsWorld: PhysicsWorld,
@@ -114,6 +131,8 @@ export class ProxyMovementSystem {
     this.forwardAccel = 0;
     this.lateralTurnAccel = 0;
     this.recoilSquashMeters = 0;
+    this.skidding = false;
+    this.skid = this.recoilSlide = 0;
   }
 
   /** Applies an instantaneous horizontal velocity kickback and vertical suspension squash to the Rapier chassis body. */
@@ -124,7 +143,8 @@ export class ProxyMovementSystem {
     dirZ: number,
     scale = 1,
   ): void {
-    const kickSpeed = (this.wasGrounded ? 2.6 : 3.9) * scale;
+    const kickSpeed = (this.wasGrounded ? 4.2 : 3.9) * scale;
+    this.recoilSlide = RECOIL_SLIDE_SECONDS;
     const horizMag = Math.max(0.2, Math.hypot(dirX, dirZ));
     const dvx = (-dirX / horizMag) * kickSpeed;
     const dvz = (-dirZ / horizMag) * kickSpeed;
@@ -279,6 +299,7 @@ export class ProxyMovementSystem {
       wishZ /= wishLen;
       desiredHeadingRad = Math.atan2(-wishX, -wishZ);
     }
+    if (command.faceYawRad !== undefined) desiredHeadingRad = command.faceYawRad;
 
     const boosting = hasMoveInput && command.boostHeld;
     const boostCrouch = boosting ? cfg.sprintCrouchOffsetMeters : 0;
@@ -288,13 +309,33 @@ export class ProxyMovementSystem {
       this.jumpAirTimer <= 0 &&
       pos.y <= rawSupportY + rideHeight + boostCrouch + 0.38;
 
+    // At speed the feet cannot stop the machine at once: it ploughs on while
+    // the body already swings round to where it wants to go next.
+    const rawPlanarSpeed = Math.hypot(vel.x, vel.z);
+    const agreement = hasMoveInput
+      ? (vel.x * wishX + vel.z * wishZ) / Math.max(rawPlanarSpeed, 0.1)
+      : -1;
+    if (!preGrounded || this.jumpWindupTimer > 0) this.skidding = false;
+    else if (rawPlanarSpeed > SKID_ENTRY_MPS && agreement < 0.3) this.skidding = true;
+    else if (rawPlanarSpeed < SKID_EXIT_MPS || agreement > 0.8) this.skidding = false;
+    this.recoilSlide = Math.max(0, this.recoilSlide - fixedDt);
+    const pushedBack = preGrounded && !this.skidding && !hasMoveInput && this.recoilSlide > 0;
+    this.skid = damp(
+      this.skid,
+      this.skidding
+        ? clamp(rawPlanarSpeed / 9, 0.4, 1)
+        : pushedBack
+          ? clamp(rawPlanarSpeed / 4.5, 0, 0.8)
+          : 0,
+      this.skidding || pushedBack ? 26 : 14,
+      fixedDt,
+    );
+
     const prevHeading = this.currentHeadingRad;
+    const turnRate =
+      cfg.turnRateRadPerSec *
+      (preGrounded ? (this.skidding ? 1.75 : command.boostHeld ? 1.15 : 1) : 0.45);
     if (desiredHeadingRad !== null) {
-      const turnRate = preGrounded
-        ? command.boostHeld
-          ? cfg.turnRateRadPerSec * 1.15
-          : cfg.turnRateRadPerSec
-        : cfg.turnRateRadPerSec * 0.45;
       this.currentHeadingRad = dampAngleRadians(
         this.currentHeadingRad,
         desiredHeadingRad,
@@ -309,19 +350,16 @@ export class ProxyMovementSystem {
     const maxSpeed = boosting ? cfg.boostMoveSpeedMps : cfg.baseMoveSpeedMps;
 
     // Advance stride phase oscillator while translating on ground so physics surges lock to gait.
-    const rawPlanarSpeed = Math.hypot(vel.x, vel.z);
-    if (preGrounded && rawPlanarSpeed > 0.35) {
+    if (preGrounded && rawPlanarSpeed > 0.35 && this.skid < 0.25) {
       const freq = strideFrequency(rawPlanarSpeed, boosting);
       this.gaitPhaseRad = (this.gaitPhaseRad + 2 * Math.PI * freq * fixedDt) % (2 * Math.PI);
     }
 
-    // Subtle push-off velocity surge aligned with walking trot vs. high-speed gallop bound.
+    // Each pair of legs gives its own shove, twice per stride.
     const strideNorm = preGrounded ? clamp(rawPlanarSpeed / maxSpeed, 0, 1) : 0;
     const surgeSpeed =
       preGrounded && hasMoveInput
-        ? boosting
-          ? Math.sin(this.gaitPhaseRad) * 1.15 * strideNorm
-          : Math.sin(this.gaitPhaseRad * 2) * 0.42 * strideNorm
+        ? Math.sin(this.gaitPhaseRad * 2) * (boosting ? 0.7 : 0.42) * strideNorm
         : 0;
 
     const targetVelX = wishX * Math.max(0, maxSpeed + surgeSpeed);
@@ -341,8 +379,23 @@ export class ProxyMovementSystem {
     const prevVelZ = vel.z;
     this.recoilSquashMeters = damp(this.recoilSquashMeters, 0, 11.5, fixedDt);
 
-    this.currentVelX = vel.x + (targetVelX - vel.x) * blend;
-    this.currentVelZ = vel.z + (targetVelZ - vel.z) * blend;
+    const gapX = targetVelX - vel.x;
+    const gapZ = targetVelZ - vel.z;
+    if (this.skidding || pushedBack) {
+      const grip = pushedBack ? RECOIL_FRICTION : hasMoveInput ? SKID_DRIVE : SKID_FRICTION;
+      const share = Math.min(1, (grip * fixedDt) / Math.max(1e-4, Math.hypot(gapX, gapZ)));
+      this.currentVelX = vel.x + gapX * share;
+      this.currentVelZ = vel.z + gapZ * share;
+    } else {
+      // A sprinting machine drifts wide in a bend: sideways grip comes in later.
+      const drift =
+        boosting && preGrounded && rawPlanarSpeed > 6 ? 1 - Math.exp(-7.5 * fixedDt) : blend;
+      const ux = vel.x / Math.max(rawPlanarSpeed, 1e-4);
+      const uz = vel.z / Math.max(rawPlanarSpeed, 1e-4);
+      const along = gapX * ux + gapZ * uz;
+      this.currentVelX = vel.x + gapX * drift + ux * along * (blend - drift);
+      this.currentVelZ = vel.z + gapZ * drift + uz * along * (blend - drift);
+    }
 
     // Acceleration projections in mech local frame for chassis squat/dive/bank feel.
     const dvx = fixedDt > 0 ? (this.currentVelX - prevVelX) / fixedDt : 0;
@@ -418,14 +471,14 @@ export class ProxyMovementSystem {
     const gaitBuoyancy =
       preGrounded && rawPlanarSpeed > 0.4
         ? boosting
-          ? Math.sin(this.gaitPhaseRad) * 0.052 * strideNorm
+          ? Math.cos(this.gaitPhaseRad * 2) * 0.03 * strideNorm
           : Math.cos(this.gaitPhaseRad * 2) * 0.02 * strideNorm
         : 0;
     const windupSquat = windupProgress * cfg.jumpWindupSquatMeters;
     const targetBodyY =
       rawSupportY +
       rideHeight +
-      boostCrouch +
+      Math.min(boostCrouch, -0.2 * this.skid) +
       gaitBuoyancy +
       windupSquat -
       this.landingSquashMeters -
@@ -508,6 +561,8 @@ export class ProxyMovementSystem {
       velocityX: this.currentVelX,
       velocityZ: this.currentVelZ,
       yawRateRadPerSec: this.yawRateRadPerSec,
+      turnRateRadPerSec: turnRate,
+      skid: this.skid,
       desiredHeadingRad,
       supportGroundY: this.supportGroundY,
       terrainPitchDeg: this.terrainPitchDeg,

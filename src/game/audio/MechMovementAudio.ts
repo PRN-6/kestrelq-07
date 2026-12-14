@@ -1,9 +1,5 @@
 import type { AudioManager } from '@/game/audio/AudioManager';
-import {
-  buildSynthesizedMechAudioBank,
-  MECH_SOUND_IDS,
-  type MechSoundId,
-} from '@/game/audio/MechAudioSynthesizer';
+import { SoundBank, type LoopVoice, type SoundName } from '@/game/audio/SoundBank';
 import type {
   FootTouchdownEvent,
   StepLiftEvent,
@@ -11,22 +7,32 @@ import type {
 import type { ProxyMovementResult } from '@/game/systems/movement/ProxyMovementSystem';
 import { clamp, damp } from '@/utils/math';
 
+const TOP_SPEED = 17.5;
+
 export interface MechMovementAudioStats {
   stepsPlayed: number;
   liftsPlayed: number;
   jumpWindupsPlayed: number;
   jumpLaunchesPlayed: number;
   landingsPlayed: number;
-  enemyStepsPlayed: number;
+  skidsPlayed: number;
   cannonShotsPlayed: number;
-  shellImpactsPlayed: number;
   sprintLoopActive: boolean;
-  lastSoundId: MechSoundId | null;
+  minigunFiring: boolean;
+  lastSound: SoundName | null;
+}
+
+/** What the nose gun is doing, for its motor and its muzzle. */
+export interface MinigunSoundState {
+  /** Barrel speed, 0 at rest and 1 ready to fire. */
+  readonly spin: number;
+  readonly firing: boolean;
 }
 
 /**
- * Coordinates mechanical footsteps, hydraulic servo swings, jump windup/launch bursts,
- * velocity-scaled touchdown shock impacts, and adaptive sprint turbine audio via AudioManager.
+ * The pilot's own machine: steel toes, leg servos, the power pack, jumps,
+ * skids and both weapons. Nothing here has a position, because the listener
+ * sits right on top of it.
  */
 export class MechMovementAudio {
   readonly stats: MechMovementAudioStats = {
@@ -35,35 +41,33 @@ export class MechMovementAudio {
     jumpWindupsPlayed: 0,
     jumpLaunchesPlayed: 0,
     landingsPlayed: 0,
-    enemyStepsPlayed: 0,
+    skidsPlayed: 0,
     cannonShotsPlayed: 0,
-    shellImpactsPlayed: 0,
     sprintLoopActive: false,
-    lastSoundId: null,
+    minigunFiring: false,
+    lastSound: null,
   };
 
-  private readonly audio: AudioManager;
-  private sprintSoundId: number | null = null;
+  private readonly bank: SoundBank;
+  private readonly sprint: LoopVoice;
+  private readonly spin: LoopVoice;
+  private readonly burst: LoopVoice;
   private sprintLevel = 0;
   private elapsedSec = 0;
   private lastStepTimeSec = -1;
   private lastLiftTimeSec = -1;
-  private lastEnemyStepTimeSec = -1;
+  private lastSkidTimeSec = -1;
   private landingSuppressUntilSec = -1;
   private reloadCueTimerSec = -1;
+  private lastSpin = 0;
   private variantFlip = false;
   private disposed = false;
 
   constructor(audioManager: AudioManager) {
-    this.audio = audioManager;
-    const bank = buildSynthesizedMechAudioBank();
-    for (const clip of bank) {
-      this.audio.registerSound(clip.id, clip.dataUri, {
-        category: 'sfx',
-        loop: clip.loop,
-        volume: clip.volume,
-      });
-    }
+    this.bank = new SoundBank(audioManager);
+    this.sprint = this.bank.loop('sprint');
+    this.spin = this.bank.loop('minigunSpin');
+    this.burst = this.bank.loop('minigunFire');
   }
 
   onFixedMovement(movement: ProxyMovementResult): void {
@@ -72,24 +76,22 @@ export class MechMovementAudio {
     }
 
     if (movement.jumpWindupStartedThisStep) {
-      this.trigger(MECH_SOUND_IDS.JUMP_WINDUP, { volume: 0.9, rate: 1.0 });
+      this.trigger('jumpWindup', 0.9, 1);
       this.stats.jumpWindupsPlayed += 1;
     }
 
     if (movement.jumpLaunchedThisStep) {
-      this.trigger(MECH_SOUND_IDS.JUMP_LAUNCH, {
-        volume: movement.boosting ? 1.0 : 0.86,
-        rate: movement.boosting ? 1.08 : 0.98,
-      });
+      this.trigger('jumpLaunch', movement.boosting ? 1 : 0.86, movement.boosting ? 1.08 : 0.98);
       this.stats.jumpLaunchesPlayed += 1;
     }
 
     if (movement.landingImpactIntensity > 0) {
       const heavy = movement.landingImpactIntensity >= 0.45;
-      const clip = heavy ? MECH_SOUND_IDS.LAND_HEAVY : MECH_SOUND_IDS.LAND_LIGHT;
-      const vol = clamp(0.45 + movement.landingImpactIntensity * 0.65, 0.4, 1.15);
-      const rate = clamp(1.06 - movement.landingImpactIntensity * 0.14, 0.85, 1.1);
-      this.trigger(clip, { volume: vol, rate });
+      this.trigger(
+        heavy ? 'landHeavy' : 'landLight',
+        clamp(0.45 + movement.landingImpactIntensity * 0.65, 0.4, 1.15),
+        clamp(1.06 - movement.landingImpactIntensity * 0.14, 0.85, 1.1),
+      );
       this.landingSuppressUntilSec = this.elapsedSec + 0.09;
       this.stats.landingsPlayed += 1;
     }
@@ -104,11 +106,8 @@ export class MechMovementAudio {
     }
     this.lastLiftTimeSec = this.elapsedSec;
     const isRun = event.mode === 'run';
-    const legJitter = event.leg === 'FL' || event.leg === 'RR' ? 0.97 : 1.03;
-    this.trigger(MECH_SOUND_IDS.SERVO_LIFT, {
-      volume: isRun ? 0.9 : 0.68,
-      rate: (isRun ? 1.16 : 0.96) * legJitter,
-    });
+    const legJitter = event.leg === 'FL' || event.leg === 'RR' ? 0.95 : 1.05;
+    this.trigger('servo', isRun ? 0.9 : 0.7, (isRun ? 1.18 : 1) * legJitter);
     this.stats.liftsPlayed += 1;
   }
 
@@ -116,33 +115,32 @@ export class MechMovementAudio {
     if (this.disposed || this.elapsedSec < this.landingSuppressUntilSec) {
       return;
     }
-    // Consolidate near-simultaneous diagonal/bound partner impacts cleanly into one primary strike.
-    if (this.elapsedSec - this.lastStepTimeSec < 0.045) {
+    // Feet that land together make one strike.
+    if (this.elapsedSec - this.lastStepTimeSec < 0.04) {
       return;
     }
     this.lastStepTimeSec = this.elapsedSec;
     this.variantFlip = !this.variantFlip;
 
     const isRun = event.mode === 'run';
-    let clip: MechSoundId;
-    if (event.surface === 'hard') {
-      clip = MECH_SOUND_IDS.STEP_HARD;
-    } else if (isRun) {
-      clip = this.variantFlip ? MECH_SOUND_IDS.RUN_STEP_A : MECH_SOUND_IDS.RUN_STEP_B;
-    } else {
-      clip = this.variantFlip ? MECH_SOUND_IDS.WALK_STEP_A : MECH_SOUND_IDS.WALK_STEP_B;
-    }
-
-    const speedRatio = clamp(event.speed / 17.5, 0.2, 1);
-    const legPitchBias = event.leg === 'FL' || event.leg === 'FR' ? 1.03 : 0.96;
-    const microDetune = this.variantFlip ? 1.02 : 0.97;
-    const vol = clamp((isRun ? 0.85 : 0.72) * (0.68 + speedRatio * 0.35), 0.35, 1.1);
-
-    this.trigger(clip, {
-      volume: vol,
-      rate: legPitchBias * microDetune * (isRun ? 1.04 : 0.98),
-    });
+    const name: SoundName = event.surface === 'hard' ? 'hardStep' : isRun ? 'runStep' : 'step';
+    const speedRatio = clamp(event.speed / TOP_SPEED, 0.2, 1);
+    const legPitchBias = event.leg === 'FL' || event.leg === 'FR' ? 1.04 : 0.95;
+    const detune = this.variantFlip ? 1.03 : 0.96;
+    this.trigger(
+      name,
+      clamp((isRun ? 0.88 : 0.74) * (0.66 + speedRatio * 0.4), 0.35, 1.1),
+      legPitchBias * detune * (isRun ? 1.04 : 1),
+    );
     this.stats.stepsPlayed += 1;
+  }
+
+  /** Toes dragging sideways while the mech brakes or slides. */
+  onSkid(intensity: number): void {
+    if (this.disposed || this.elapsedSec - this.lastSkidTimeSec < 0.32) return;
+    this.lastSkidTimeSec = this.elapsedSec;
+    this.stats.skidsPlayed += 1;
+    this.trigger('skid', clamp(0.3 + intensity * 0.8, 0.3, 1.1), 1.12 - intensity * 0.2);
   }
 
   playCannonFire(): void {
@@ -150,67 +148,36 @@ export class MechMovementAudio {
       return;
     }
     this.variantFlip = !this.variantFlip;
-    this.trigger(MECH_SOUND_IDS.CANNON_FIRE, {
-      volume: 1.0,
-      rate: this.variantFlip ? 0.97 : 1.03,
-    });
-    this.reloadCueTimerSec = 0.34;
+    this.trigger('cannon', 1, this.variantFlip ? 0.975 : 1.025);
+    this.reloadCueTimerSec = 0.3;
     this.stats.cannonShotsPlayed += 1;
   }
 
-  playRemoteCannonFire(distanceMeters: number): void {
-    if (this.disposed || distanceMeters > 240) {
-      return;
-    }
-    const atten = clamp(1 - distanceMeters / 240, 0.06, 1);
-    this.variantFlip = !this.variantFlip;
-    this.trigger(MECH_SOUND_IDS.CANNON_FIRE, {
-      volume: clamp(atten * atten * 0.9 + 0.08, 0.08, 0.95),
-      rate: this.variantFlip ? 0.95 : 1.01,
-    });
+  playWeaponSwap(): void {
+    if (!this.disposed) this.trigger('weaponSwap', 1, this.variantFlip ? 0.97 : 1.04);
   }
 
-  /** `pitch` below 1 turns the impact into a deeper, longer explosion. */
-  playShellImpact(distanceMeters: number, pitch = 1): void {
-    if (this.disposed || distanceMeters > 190) {
-      return;
-    }
-    const atten = clamp(1 - distanceMeters / 190, 0.08, 1);
-    const rate = clamp(1.06 - (distanceMeters / 190) * 0.22, 0.82, 1.08);
-    this.trigger(MECH_SOUND_IDS.SHELL_IMPACT, {
-      volume: clamp(atten * atten * 0.95 + 0.12, 0.12, 1.0),
-      rate: rate * pitch,
-    });
-    this.stats.shellImpactsPlayed += 1;
+  playOverheat(): void {
+    if (!this.disposed) this.trigger('overheat', 1, 1);
   }
 
-  /** Tonnes of dead machine meeting the ground. */
-  playWreckCrash(distanceMeters: number, massKg: number): void {
-    if (this.disposed || distanceMeters > 120) return;
-    const atten = clamp(1 - distanceMeters / 120, 0, 1);
-    const weight = clamp(massKg / 4800, 0.3, 1.2);
-    this.trigger(MECH_SOUND_IDS.STEP_HARD, {
-      volume: clamp(atten * atten * (0.5 + weight * 0.5), 0, 1),
-      rate: 0.78 - weight * 0.2,
-    });
-  }
-
-  playEnemyFootstep(distanceMeters: number, massKg: number): void {
-    if (this.disposed || distanceMeters > 38) {
-      return;
+  setMinigun({ spin, firing }: MinigunSoundState): void {
+    if (this.disposed) return;
+    if (spin > 0 && spin > this.lastSpin && this.lastSpin < 0.05) {
+      this.trigger('minigunStart', 1, 1);
     }
-    if (this.elapsedSec - this.lastEnemyStepTimeSec < 0.11) {
-      return;
+    this.lastSpin = spin;
+    // The burst drowns its own motor, so the whine only shows around it.
+    this.spin.set(spin * (firing ? 0.5 : 1), 0.55 + spin * 0.45);
+    if (firing !== this.stats.minigunFiring) {
+      this.stats.minigunFiring = firing;
+      if (firing) {
+        this.burst.set(1, 0.985 + Math.random() * 0.03);
+      } else {
+        this.burst.stop();
+        this.trigger('minigunStop', 1, 1);
+      }
     }
-    this.lastEnemyStepTimeSec = this.elapsedSec;
-    const atten = clamp(1 - distanceMeters / 38, 0, 1);
-    const weightGain = clamp(massKg / 3200, 0.45, 1.15);
-    const rate = clamp(1.12 - weightGain * 0.24, 0.78, 1.15);
-    this.trigger(MECH_SOUND_IDS.STEP_HARD, {
-      volume: atten * atten * 0.42 * weightGain,
-      rate,
-    });
-    this.stats.enemyStepsPlayed += 1;
   }
 
   update(dt: number, movement: ProxyMovementResult): void {
@@ -222,55 +189,46 @@ export class MechMovementAudio {
       this.reloadCueTimerSec = Math.max(0, this.reloadCueTimerSec - dt);
       if (this.reloadCueTimerSec === 0) {
         this.reloadCueTimerSec = -1;
-        this.trigger(MECH_SOUND_IDS.CANNON_RELOAD, { volume: 0.72, rate: 1.0 });
+        this.trigger('reload', 0.9, 1);
       }
     }
 
     const wantsSprintHum =
       movement.boosting || (movement.jumpPhase === 'launch' && movement.planarSpeed > 8);
     const targetLevel = wantsSprintHum
-      ? clamp(0.45 + (movement.planarSpeed / 17.5) * 0.65, 0.3, 1.1)
+      ? clamp(0.45 + (movement.planarSpeed / TOP_SPEED) * 0.65, 0.3, 1.1)
       : 0;
     this.sprintLevel = damp(this.sprintLevel, targetLevel, targetLevel > 0 ? 10 : 14, dt);
-
-    if (this.sprintLevel > 0.04) {
-      if (!this.stats.sprintLoopActive) {
-        this.sprintSoundId = this.audio.play(MECH_SOUND_IDS.SPRINT_LOOP, {
-          volume: this.sprintLevel,
-          rate: 0.9,
-        });
-        this.stats.sprintLoopActive = true;
-      } else if (this.sprintSoundId !== null) {
-        const rate = 0.88 + clamp(movement.planarSpeed / 17.5, 0, 1) * 0.3;
-        this.audio.setSoundVolume(MECH_SOUND_IDS.SPRINT_LOOP, this.sprintLevel, this.sprintSoundId);
-        this.audio.setSoundRate(MECH_SOUND_IDS.SPRINT_LOOP, rate, this.sprintSoundId);
-      }
-    } else if (this.stats.sprintLoopActive) {
-      this.stopContinuous();
-    }
+    const audible = this.sprintLevel > 0.04;
+    this.sprint.set(
+      audible ? this.sprintLevel : 0,
+      0.88 + clamp(movement.planarSpeed / TOP_SPEED, 0, 1) * 0.34,
+    );
+    this.stats.sprintLoopActive = audible;
+    if (audible) this.stats.lastSound = 'sprint';
   }
 
   stopContinuous(): void {
     this.sprintLevel = 0;
+    this.lastSpin = 0;
+    this.reloadCueTimerSec = -1;
     this.stats.sprintLoopActive = false;
-    if (this.sprintSoundId !== null) {
-      this.audio.stop(MECH_SOUND_IDS.SPRINT_LOOP, this.sprintSoundId);
-      this.sprintSoundId = null;
-    } else {
-      this.audio.stop(MECH_SOUND_IDS.SPRINT_LOOP);
-    }
+    this.stats.minigunFiring = false;
+    this.sprint.stop();
+    this.spin.stop();
+    this.burst.stop();
   }
 
   dispose(): void {
     if (this.disposed) {
       return;
     }
-    this.disposed = true;
     this.stopContinuous();
+    this.disposed = true;
   }
 
-  private trigger(id: MechSoundId, options: { volume: number; rate: number }): void {
-    this.stats.lastSoundId = id;
-    this.audio.play(id, options);
+  private trigger(name: SoundName, volume: number, rate: number): void {
+    this.stats.lastSound = name;
+    this.bank.play(name, { volume, rate });
   }
 }

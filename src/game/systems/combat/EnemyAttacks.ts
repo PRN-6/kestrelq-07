@@ -14,12 +14,22 @@ interface Pulse {
   remaining: number;
   damage: number;
   speed: number;
+  /** 0 for a scout's gun, 1 for the heaviest tank. */
+  weight: number;
+  /** Whether it already went past the pilot, so it whistles only once. */
+  passed: boolean;
   visualOnly?: boolean;
 }
 
 export interface DefenseHooks {
   onDefense?(info: PlayerDefenseInfo): void;
-  onIncomingImpact?(point: THREE.Vector3, damage: number): void;
+  onIncomingImpact?(point: THREE.Vector3, damage: number, weight: number): void;
+  /** A Legion gun went off at this point. */
+  onEnemyShot?(muzzle: THREE.Vector3, weight: number): void;
+  /** A pulse went past the pilot without hitting. */
+  onNearMiss?(point: THREE.Vector3): void;
+  /** Something solid other than a Juggernaut was hit. */
+  onStructureHit?(bodyHandle: number, damage: number, point: THREE.Vector3): void;
   onRespawn?(): void;
   onPulseLaunched?(
     origin: THREE.Vector3,
@@ -33,6 +43,7 @@ export interface DefenseHooks {
 const SPEED = 29;
 const SHIELD_SECONDS = 5;
 const RESPAWN_SECONDS = 3;
+const NEAR_MISS_METRES = 6;
 const forward = new THREE.Vector3(0, 0, 1);
 export const INITIAL_DEFENSE: PlayerDefenseInfo = {
   hull: 100,
@@ -52,6 +63,19 @@ export class EnemyAttacks {
     color: new THREE.Color(5, 0.42, 0.065),
     toneMapped: false,
   });
+  private readonly tailGeometry = new THREE.ConeGeometry(0.2, 4.6, 8, 1, true)
+    .rotateX(-Math.PI / 2)
+    .translate(0, 0, -2.6);
+  private readonly tailMaterial = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.6, 0.34, 0.07),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  private readonly muzzle = new THREE.Vector3();
   private readonly pulses: Pulse[] = [];
   private shield = SHIELD_SECONDS;
   private respawn = 0;
@@ -59,6 +83,8 @@ export class EnemyAttacks {
   private readout = INITIAL_DEFENSE;
   private coop = false;
   private localBodyHandle?: number;
+  /** Where the pilot is, so passing pulses can be heard. */
+  listener?: THREE.Vector3;
   private remoteHitResolver?: (bodyHandle: number) => number | null;
 
   constructor(
@@ -75,6 +101,7 @@ export class EnemyAttacks {
     return this.hull === 0;
   }
 
+  /** The battle goes on while this pilot is knocked out. */
   setCoop(enabled: boolean): void {
     this.coop = enabled;
   }
@@ -87,21 +114,22 @@ export class EnemyAttacks {
     this.remoteHitResolver = resolver;
   }
 
-  readonly launch = (contact: LegionAwareness, source: RAPIER.RigidBody) => {
+  /** `muzzle` is where the barrel ends; the pulse itself starts inside the hull. */
+  readonly launch = (
+    contact: LegionAwareness,
+    source: RAPIER.RigidBody,
+    muzzle: THREE.Vector3 = contact.origin,
+  ) => {
     if (!this.coop && this.disabled) return;
-    const mesh = new THREE.Mesh(this.geometry, this.material);
-    mesh.name = 'Legion pulse';
-    mesh.position.copy(contact.origin);
-    mesh.quaternion.setFromUnitVectors(forward, contact.direction);
-    this.group.add(mesh);
-    this.effects.pulseFlash(mesh.position, false);
     this.pulses.push({
-      mesh,
+      mesh: this.createPulse(contact.origin, contact.direction, muzzle, contact.weight),
       source,
       direction: contact.direction.clone(),
       remaining: contact.pulseReach,
       damage: contact.profile.damage,
       speed: contact.pulseSpeed,
+      weight: contact.weight,
+      passed: false,
     });
     if (this.coop) {
       this.hooks.onPulseLaunched?.(contact.origin, contact.direction, contact.pulseReach, source);
@@ -114,34 +142,63 @@ export class EnemyAttacks {
     reach: number,
     source?: RAPIER.RigidBody,
     speed = SPEED,
+    weight = 0,
+    muzzle: Vector3Snapshot = origin,
   ): void {
     const dir = new THREE.Vector3(direction.x, direction.y, direction.z).normalize();
-    const mesh = new THREE.Mesh(this.geometry, this.material);
-    mesh.name = 'Legion pulse';
-    mesh.position.set(origin.x, origin.y, origin.z);
-    mesh.quaternion.setFromUnitVectors(forward, dir);
-    this.group.add(mesh);
-    this.effects.pulseFlash(mesh.position, false);
+    this.muzzle.set(muzzle.x, muzzle.y, muzzle.z);
     this.pulses.push({
-      mesh,
+      mesh: this.createPulse(origin, dir, this.muzzle, weight),
       source,
       direction: dir,
       remaining: reach,
       damage: 0,
       speed,
+      weight,
+      passed: false,
       visualOnly: true,
     });
   }
 
-  applyRemoteDamage(amount: number, point: THREE.Vector3): void {
+  /** The glowing bolt, the flash at the barrel and the report. */
+  private createPulse(
+    origin: Vector3Snapshot,
+    direction: THREE.Vector3,
+    muzzle: THREE.Vector3,
+    weight: number,
+  ): THREE.Mesh {
+    const mesh = new THREE.Mesh(this.geometry, this.material);
+    mesh.name = 'Legion pulse';
+    mesh.position.set(origin.x, origin.y, origin.z);
+    mesh.quaternion.setFromUnitVectors(forward, direction);
+    mesh.scale.setScalar(1 + weight * 1.1);
+    mesh.add(new THREE.Mesh(this.tailGeometry, this.tailMaterial));
+    this.group.add(mesh);
+    this.effects.legionMuzzle(muzzle, direction, weight);
+    this.hooks.onEnemyShot?.(muzzle, weight);
+    return mesh;
+  }
+
+  /** Blast damage from something other than a pulse, such as artillery. */
+  hurt(amount: number, point: THREE.Vector3, weight = 1): void {
     if (this.disabled) return;
     const damage = this.shield <= 1e-6 ? Math.min(this.hull, Math.max(0, Math.round(amount))) : 0;
     this.hull -= damage;
-    this.hooks.onIncomingImpact?.(point, damage);
-    if (this.disabled) {
-      this.respawn = RESPAWN_SECONDS;
-    }
+    this.hooks.onIncomingImpact?.(point, damage, weight);
+    if (this.disabled) this.respawn = RESPAWN_SECONDS;
     this.publishDefense(this.readout.alerted, this.readout.charging);
+  }
+
+  /** Field repairs. Returns true while there is still something to fix. */
+  repair(amount: number): boolean {
+    if (this.disabled || this.hull >= 100) return false;
+    this.hull = Math.min(100, this.hull + amount);
+    this.publishDefense(this.readout.alerted, this.readout.charging);
+    return this.hull < 100;
+  }
+
+  applyRemoteDamage(amount: number, point: THREE.Vector3): void {
+    this.hurt(amount, point, 0.4);
   }
 
   fixedUpdate(dt: number, units: readonly EnemyUnit[]) {
@@ -176,15 +233,16 @@ export class EnemyAttacks {
         pulse.remaining -= distance;
         if (!hit && pulse.remaining > 0) {
           pos.addScaledVector(pulse.direction, distance);
+          this.checkNearMiss(pulse);
           continue;
         }
         pulse.mesh.removeFromParent();
         this.pulses.splice(i, 1);
         if (!hit) continue;
         pos.copy(hit.point);
-        this.effects.pulseFlash(pos, true);
+        this.effects.pulseHit(pos, pulse.weight);
         if (pulse.visualOnly) {
-          this.hooks.onIncomingImpact?.(pos, 0);
+          this.hooks.onIncomingImpact?.(pos, 0, pulse.weight);
           continue;
         }
         const hitMech = hit.collider.collisionGroups() >>> 16 === CollisionLayer.MECH_BODY;
@@ -200,7 +258,7 @@ export class EnemyAttacks {
             if (!this.disabled) {
               const damage = this.shield <= 1e-6 ? Math.min(this.hull, pulse.damage) : 0;
               this.hull -= damage;
-              this.hooks.onIncomingImpact?.(pos, damage);
+              this.hooks.onIncomingImpact?.(pos, damage, pulse.weight);
               if (this.disabled) {
                 this.respawn = RESPAWN_SECONDS;
                 if (!this.coop) {
@@ -211,7 +269,9 @@ export class EnemyAttacks {
             }
           }
         } else {
-          this.hooks.onIncomingImpact?.(pos, 0);
+          this.hooks.onIncomingImpact?.(pos, 0, pulse.weight);
+          const struck = hit.collider.parent()?.handle;
+          if (struck !== undefined) this.hooks.onStructureHit?.(struck, pulse.damage, pos);
         }
       }
     }
@@ -226,13 +286,22 @@ export class EnemyAttacks {
     this.publishDefense(alerted, charging);
   }
 
+  private checkNearMiss(pulse: Pulse): void {
+    if (pulse.passed || !this.listener) return;
+    const gap = this.muzzle.subVectors(this.listener, pulse.mesh.position);
+    if (gap.lengthSq() > NEAR_MISS_METRES ** 2 || gap.dot(pulse.direction) > 0) return;
+    pulse.passed = true;
+    this.hooks.onNearMiss?.(pulse.mesh.position);
+  }
+
   private publishDefense(alerted: number, charging: number): void {
+    const hull = Math.ceil(this.hull);
     const shieldSeconds = Math.ceil(this.shield - 1e-6) || 0;
     const respawnSeconds = Math.ceil(this.respawn - 1e-6) || 0;
     const incoming = this.pulses.length;
     const prev = this.readout;
     if (
-      prev.hull !== this.hull ||
+      prev.hull !== hull ||
       prev.alerted !== alerted ||
       prev.charging !== charging ||
       prev.incoming !== incoming ||
@@ -240,7 +309,7 @@ export class EnemyAttacks {
       prev.respawnSeconds !== respawnSeconds
     ) {
       this.readout = {
-        hull: this.hull,
+        hull,
         alerted,
         charging,
         incoming,
@@ -269,5 +338,7 @@ export class EnemyAttacks {
     this.clearPulses();
     this.geometry.dispose();
     this.material.dispose();
+    this.tailGeometry.dispose();
+    this.tailMaterial.dispose();
   }
 }

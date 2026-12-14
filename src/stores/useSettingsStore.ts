@@ -11,6 +11,8 @@ export interface SettingsStoreState extends EngineSettingsPayload {
 }
 
 const DEFAULT_SETTINGS: EngineSettingsPayload = {
+  timeOfDay: 'day',
+  weather: 'clear',
   qualityPreset: 'high',
   resolutionScale: QUALITY_PRESETS.high.resolutionScale,
   exposure: 1.05,

@@ -58,6 +58,22 @@ export const THREAT_TUNING: Record<EnemyThreatLevel, ThreatTuning> = {
   },
 };
 
+/** How big each machine's gun is: 0 is a light weapon, 1 the heaviest cannon. */
+export const GUN_WEIGHT: Record<LegionUnitId, number> = {
+  ameise: 0.05,
+  grauwolf: 0.3,
+  mine: 0.2,
+  lowe: 0.75,
+  dinosauria: 1,
+  skorpion: 0.65,
+  phonix: 0.2,
+};
+
+/** Something to shoot at. `structure` is the physics body of a building. */
+export interface LegionTarget extends Vector3Snapshot {
+  readonly structure?: number;
+}
+
 const HALF_VIEW = Math.PI / 3;
 const ALIGNMENT = 0.12;
 const CONTACT_REACH = 3.3;
@@ -71,13 +87,22 @@ export class LegionAwareness {
   readonly origin = new THREE.Vector3();
   readonly direction = new THREE.Vector3();
   pulseReach = 0;
+  /** Share of the target's movement the gunner anticipates, 0 to 1. */
+  lead = 0;
+  /** Holds fire while still tracking, for example to let others shoot first. */
+  holdFire = false;
+  readonly weight: number;
+  pulseSpeed: number;
+  private readonly previous = new THREE.Vector3();
+  private readonly drift = new THREE.Vector3();
+  private readonly aim = new THREE.Vector3();
+  private seen = false;
   private readonly lastKnown = new THREE.Vector3();
   private memory = 0;
   private cooldown = 0;
   private scanTime = 0;
   readonly profile: Behavior;
   readonly threat: EnemyThreatLevel;
-  readonly pulseSpeed: number;
   private readonly tuning: ThreatTuning;
 
   constructor(
@@ -94,6 +119,14 @@ export class LegionAwareness {
       damage: Math.round(base.damage * this.tuning.damageScale),
     };
     this.pulseSpeed = this.tuning.pulseSpeed;
+    this.weight = GUN_WEIGHT[spec.id];
+  }
+
+  /** Back to the gunnery of a lone sentry. */
+  standDown(): void {
+    this.lead = 0;
+    this.holdFire = false;
+    this.pulseSpeed = this.tuning.pulseSpeed;
   }
 
   reset() {
@@ -101,6 +134,15 @@ export class LegionAwareness {
     this.charge = this.memory = this.cooldown = this.scanTime = this.yaw = this.pitch = 0;
     this.lastKnown.set(0, 0, 0);
     this.pulseReach = 0;
+    this.drift.set(0, 0, 0);
+    this.seen = false;
+  }
+
+  /** Another machine reported this position, so the turret starts to turn there. */
+  inform(at: Vector3Snapshot): void {
+    if (this.memory > 1) return;
+    this.lastKnown.set(at.x, at.y, at.z);
+    this.memory = 1.2;
   }
 
   /** True on the single simulation tick that releases a pulse. */
@@ -109,7 +151,7 @@ export class LegionAwareness {
     physics: PhysicsWorld,
     body: RAPIER.RigidBody,
     hullYaw: number,
-    player: Vector3Snapshot | null,
+    player: LegionTarget | null,
   ): boolean {
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.scanTime += dt;
@@ -133,14 +175,20 @@ export class LegionAwareness {
           excludeRigidBody: body,
         });
         visible =
-          !obstacle || obstacle.collider.collisionGroups() >>> 16 === CollisionLayer.MECH_BODY;
+          !obstacle ||
+          obstacle.collider.collisionGroups() >>> 16 === CollisionLayer.MECH_BODY ||
+          (player.structure !== undefined &&
+            obstacle.collider.parent()?.handle === player.structure);
       }
     }
 
     if (player && (visible || near)) {
       this.memory = this.tuning.memorySeconds;
       this.lastKnown.copy(player);
+      if (this.lead > 0) this.anticipate(player, distance, dt);
     } else this.memory = Math.max(0, this.memory - dt);
+
+    if (!visible) this.seen = false;
 
     // A hidden player outside proximity cannot update the remembered position.
     const dx = this.lastKnown.x - this.origin.x,
@@ -160,7 +208,7 @@ export class LegionAwareness {
       Math.abs(targetPitch - this.pitch) < ALIGNMENT;
     const maxReach = this.spec.id === 'mine' ? CONTACT_REACH : this.profile.sight;
     const inReach = distance <= maxReach;
-    if (!visible || !inReach || !aligned || this.cooldown > 0) {
+    if (!visible || !inReach || !aligned || this.cooldown > 0 || this.holdFire) {
       this.charge = 0;
       return false;
     }
@@ -172,6 +220,23 @@ export class LegionAwareness {
     this.pulseReach = Math.min(maxReach, distance + 3);
     this.charge = 0;
     this.state = 'tracking';
+    if (this.lead > 0) this.direction.subVectors(this.aim, this.origin).normalize();
     return true;
+  }
+
+  /** Aims where the target will be once the pulse gets there. */
+  private anticipate(target: Vector3Snapshot, distance: number, dt: number): void {
+    if (this.seen && dt > 0) {
+      this.aim.subVectors(target, this.previous).divideScalar(dt);
+      // A respawn or a new target looks like a jump, not like movement.
+      if (this.aim.lengthSq() < 900) this.drift.lerp(this.aim, 1 - Math.exp(-5 * dt));
+      else this.drift.set(0, 0, 0);
+    }
+    this.seen = true;
+    this.previous.copy(target);
+    const flight = Math.min(1.7, distance / this.pulseSpeed);
+    this.aim.copy(target).addScaledVector(this.drift, flight * this.lead);
+    this.aim.y = target.y;
+    this.lastKnown.copy(this.aim);
   }
 }

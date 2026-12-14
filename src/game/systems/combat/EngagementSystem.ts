@@ -7,6 +7,8 @@ import type { MechEffects } from '@/game/systems/animation/MechEffects';
 import { WreckDebris } from '@/game/systems/animation/WreckDebris';
 import { WreckSmoke } from '@/game/systems/animation/WreckSmoke';
 import type { ArtilleryImpactEvent } from '@/game/systems/combat/ArtillerySystem';
+import type { BulletImpact } from '@/game/systems/combat/Minigun';
+import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
 import { EnemyAttacks, type DefenseHooks } from './EnemyAttacks';
 import { heightAt, randomStream } from '@/game/world/terrain/Valley';
 import type { CombatHitInfo, CombatStatusInfo, CombatTargetInfo } from '@/types/engine';
@@ -15,8 +17,24 @@ import { clamp } from '@/utils/math';
 export const SHELL_DIRECT_DAMAGE = 100;
 const SHELL_SPLASH_DAMAGE = 52;
 const SPLASH_RADIUS_METERS = 4.6;
+export const BULLET_DAMAGE = 4;
+/** Share of a bullet's damage that gets through the thicker hulls. */
+const BULLET_PIERCE: Partial<Record<LegionUnitId, number>> = {
+  lowe: 0.5,
+  dinosauria: 0.35,
+  skorpion: 0.8,
+};
+/** Bullets are added up and applied together, ten times a second. */
+const BURST_SECONDS = 0.1;
 /** Below this share of its integrity a machine starts to trail smoke. */
 const SMOKING_RATIO = 0.62;
+
+interface Burst {
+  readonly unit: number;
+  readonly pilot?: number;
+  readonly push: THREE.Vector3;
+  amount: number;
+}
 
 export interface UnitDamagedEvent {
   readonly unitIndex: number;
@@ -49,6 +67,8 @@ export class EngagementSystem {
   private readonly units: EnemyUnit[] = [];
   private readonly emission = new Map<EnemyUnit, { smoke: number; fire: number }>();
   private readonly random = randomStream(9127);
+  private readonly bursts = new Map<string, Burst>();
+  private burstClock = 0;
   private readonly anchor = new THREE.Vector3();
 
   constructor(
@@ -66,9 +86,10 @@ export class EngagementSystem {
   }
 
   get status(): CombatStatusInfo {
+    const fielded = this.units.filter((unit) => unit.stationed);
     return {
-      hostilesRemaining: this.units.filter((unit) => !unit.isDestroyed).length,
-      hostilesTotal: this.units.length,
+      hostilesRemaining: fielded.filter((unit) => !unit.isDestroyed).length,
+      hostilesTotal: fielded.length,
     };
   }
 
@@ -106,7 +127,7 @@ export class EngagementSystem {
     let anyDestroyed = false;
     for (let index = 0; index < this.units.length; index++) {
       const unit = this.units[index]!;
-      if (unit.isDestroyed) continue;
+      if (!unit.active) continue;
       const direct = impact.bodyHandle !== null && unit.ownsBody(impact.bodyHandle);
       unit.getCorePosition(this.anchor);
       let amount = SHELL_DIRECT_DAMAGE;
@@ -118,35 +139,84 @@ export class EngagementSystem {
       const push = direct
         ? impact.direction
         : new THREE.Vector3().subVectors(this.anchor, impact.point).setY(0).normalize();
-      const destroyed = unit.takeDamage(amount, push);
-      if (destroyed) {
-        anyDestroyed = true;
-        this.destroy(unit, push);
-      }
-      this.hooks.onUnitDamaged?.({
-        unitIndex: index,
-        by,
-        amount,
-        remaining: unit.currentIntegrity,
-        push,
-        direct,
-      });
-      const info: CombatHitInfo = {
-        unitId: unit.id,
-        name: unit.spec.name,
-        damage: Math.round(amount),
-        integrityRatio: unit.integrityRatio,
-        direct,
-        destroyed,
-        threat: unit.threat,
-        area: unit.area,
-      };
+      const info = this.damage(index, amount, push, by, direct);
+      if (info.destroyed) anyDestroyed = true;
       if (!best || info.destroyed || (!best.destroyed && info.damage > best.damage)) best = info;
     }
     if (best) {
       if (impact.pilot === undefined) this.hooks.onHit?.(best);
       if (anyDestroyed) this.hooks.onStatus?.(this.status);
     }
+  }
+
+  /** Counts one minigun round. The damage lands with the rest of its burst. */
+  resolveBullet(impact: BulletImpact): 'armour' | 'metal' | null {
+    const { bodyHandle, pilot, direction } = impact;
+    if (bodyHandle === null) return null;
+    const index = this.units.findIndex((unit) => unit.ownsBody(bodyHandle));
+    const unit = this.units[index];
+    if (!unit?.active) return null;
+    const pierce = BULLET_PIERCE[unit.spec.id] ?? 1;
+    const key = `${pilot ?? 'me'}:${index}`;
+    const burst = this.bursts.get(key);
+    if (burst) burst.amount += BULLET_DAMAGE * pierce;
+    else
+      this.bursts.set(key, {
+        unit: index,
+        pilot,
+        push: direction.clone(),
+        amount: BULLET_DAMAGE * pierce,
+      });
+    return pierce < 0.6 ? 'armour' : 'metal';
+  }
+
+  private applyBursts(): void {
+    let destroyed = false;
+    for (const { unit, pilot, push, amount } of this.bursts.values()) {
+      if (!this.units[unit]!.active) continue;
+      const info = this.damage(unit, amount, push, pilot ?? 0, true);
+      if (pilot === undefined) this.hooks.onHit?.({ ...info, rapid: true });
+      destroyed ||= info.destroyed;
+    }
+    this.bursts.clear();
+    if (destroyed) this.hooks.onStatus?.(this.status);
+  }
+
+  /** A machine that blows itself up, or is caught in its own side's blast. */
+  wreck(unit: EnemyUnit, push: THREE.Vector3): void {
+    if (!unit.active) return;
+    this.damage(this.units.indexOf(unit), unit.currentIntegrity, push, 0, true);
+    this.hooks.onStatus?.(this.status);
+  }
+
+  private damage(
+    index: number,
+    amount: number,
+    push: THREE.Vector3,
+    by: number,
+    direct: boolean,
+  ): CombatHitInfo {
+    const unit = this.units[index]!;
+    const destroyed = unit.takeDamage(amount, push);
+    if (destroyed) this.destroy(unit, push);
+    this.hooks.onUnitDamaged?.({
+      unitIndex: index,
+      by,
+      amount,
+      remaining: unit.currentIntegrity,
+      push,
+      direct,
+    });
+    return {
+      unitId: unit.id,
+      name: unit.spec.name,
+      damage: Math.round(amount),
+      integrityRatio: unit.integrityRatio,
+      direct,
+      destroyed,
+      threat: unit.threat,
+      area: unit.area,
+    };
   }
 
   /** Applies authoritative damage/destruction from the host on a guest client. */
@@ -208,16 +278,22 @@ export class EngagementSystem {
 
   fixedUpdate(dt: number): void {
     this.incoming.fixedUpdate(dt, this.units);
+    this.burstClock += dt;
+    if (this.burstClock >= BURST_SECONDS) {
+      this.burstClock = 0;
+      if (this.bursts.size > 0) this.applyBursts();
+    }
   }
 
   update(dt: number): void {
-    for (const unit of this.units) this.emitFrom(unit, dt);
+    for (const unit of this.units) if (unit.stationed) this.emitFrom(unit, dt);
     this.smoke.advance(dt);
     this.debris.update(dt);
   }
 
   reset(): void {
     this.incoming.reset();
+    this.bursts.clear();
     this.smoke.reset();
     this.debris.reset();
     for (const clock of this.emission.values()) clock.smoke = clock.fire = 0;

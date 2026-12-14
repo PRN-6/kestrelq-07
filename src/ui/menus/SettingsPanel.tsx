@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { QUALITY_PRESET_ORDER, QUALITY_PRESETS } from '@/config/qualityPresets';
 import { ACTION_LABELS, DEFAULT_KEY_BINDINGS, type InputAction } from '@/game/input/KeyBindings';
 import { useGameStore } from '@/stores/useGameStore';
@@ -6,9 +7,81 @@ import { TacticalButton } from '@/ui/components/TacticalButton';
 import { TacticalPanel } from '@/ui/components/TacticalPanel';
 import { TacticalSlider } from '@/ui/components/TacticalSlider';
 
+const KEY_LABELS: Record<string, string> = {
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  ShiftLeft: 'Shift',
+  ShiftRight: 'R-Shift',
+  Space: 'Space',
+  Escape: 'Esc',
+  Mouse0: 'LMB',
+  Mouse2: 'RMB',
+};
+
+function formatKeyCode(code: string): string {
+  if (KEY_LABELS[code]) return KEY_LABELS[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
+function formatBindingList(codes: readonly string[]): string {
+  return [...new Set(codes.map(formatKeyCode))].join(' / ');
+}
+
+function ModeSelector<T extends string>({
+  label,
+  shortcut,
+  options,
+  value,
+  onSelect,
+}: {
+  label: string;
+  shortcut: string;
+  options: readonly T[];
+  value: T;
+  onSelect: (mode: T) => void;
+}) {
+  return (
+    <fieldset className="min-w-0 font-mono text-[11px] uppercase">
+      <legend className="mb-1.5 tracking-[0.14em] text-[#a7b998]">
+        {label} <span className="text-[#d4942a]">[{shortcut}]</span>
+      </legend>
+      <div className="grid grid-cols-3 gap-1.5">
+        {options.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={option === value}
+            onClick={() => onSelect(option)}
+            className="cursor-pointer border border-[#353d37] bg-[#141816] py-1.5 text-[#b8b6ad] uppercase transition-colors hover:border-[#879974] aria-pressed:border-[#a4b98a] aria-pressed:bg-[#283225] aria-pressed:text-[#f3f1e7]"
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function SettingsPanel() {
   const engine = useGameStore((s) => s.engineInstance);
+  const room = useGameStore((s) => s.room);
   const settings = useSettingsStore();
+  const inBattle = engine?.settingsOpenedFromBattle ?? false;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        engine?.closeSettings();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [engine]);
 
   const toggleRow = (label: string, checked: boolean, onToggle: () => void) => (
     <button
@@ -25,146 +98,173 @@ export function SettingsPanel() {
 
   const actions = Object.keys(DEFAULT_KEY_BINDINGS) as InputAction[];
 
+  const footer = (
+    <div className="flex flex-col gap-2 sm:flex-row">
+      <TacticalButton variant="amber" onClick={() => settings.resetDefaults()}>
+        Restore Defaults
+      </TacticalButton>
+      {inBattle && (
+        <TacticalButton variant="danger" onClick={() => engine?.returnToMainMenu()}>
+          {room.active ? 'Leave Room & Exit' : 'Exit to Hangar'}
+        </TacticalButton>
+      )}
+      <TacticalButton variant="primary" hotkey="ESC" onClick={() => engine?.closeSettings()}>
+        Apply &amp; Return
+      </TacticalButton>
+    </div>
+  );
+
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0c0b]/85 p-4">
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto">
-        <TacticalPanel
-          title="SYSTEM CONFIGURATION"
-          subtitle="RENDERER // CAMERA // AUDIO // INPUT MATRIX"
-          badge="SETTINGS"
-        >
-          <div className="grid gap-6 md:grid-cols-2">
-            {/* Rendering & Quality */}
-            <div className="space-y-3">
-              <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
-                GRAPHICS PIPELINE
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                {QUALITY_PRESET_ORDER.map((presetId) => {
-                  const active = settings.qualityPreset === presetId;
-                  return (
-                    <button
-                      key={presetId}
-                      type="button"
-                      onClick={() => settings.setQualityPreset(presetId)}
-                      className={`cursor-pointer border py-2 font-mono text-[11px] uppercase transition-colors ${
-                        active
-                          ? 'border-[#879974] bg-[#283225] text-[#e6e4dc]'
-                          : 'border-[#2d342f] bg-[#141816] text-[#7f8078] hover:text-[#b8b6ad]'
-                      }`}
-                    >
-                      {QUALITY_PRESETS[presetId].label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <TacticalSlider
-                label="Resolution Scale"
-                value={settings.resolutionScale}
-                min={0.5}
-                max={1.0}
-                step={0.05}
-                formatValue={(v) => `${Math.round(v * 100)}%`}
-                onChange={(resolutionScale) => settings.updateSettings({ resolutionScale })}
-              />
-
-              <TacticalSlider
-                label="Tone Exposure"
-                value={settings.exposure}
-                min={0.6}
-                max={1.6}
-                step={0.05}
-                onChange={(exposure) => settings.updateSettings({ exposure })}
-              />
-
-              {toggleRow('Dynamic Shadows', settings.shadowsEnabled, () =>
-                settings.updateSettings({ shadowsEnabled: !settings.shadowsEnabled }),
-              )}
-
-              {toggleRow('Post-Processing Pass', settings.postProcessingEnabled, () =>
-                settings.updateSettings({
-                  postProcessingEnabled: !settings.postProcessingEnabled,
-                }),
-              )}
-
-              {toggleRow('Rapier Physics Wireframe', settings.physicsDebug, () =>
-                settings.updateSettings({ physicsDebug: !settings.physicsDebug }),
-              )}
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0c0b]/85 p-3 sm:p-5">
+      <TacticalPanel
+        title="SYSTEM CONFIGURATION"
+        subtitle="BATTLEFIELD // GRAPHICS // CAMERA // AUDIO"
+        badge="SETTINGS"
+        onClose={() => engine?.closeSettings()}
+        footer={footer}
+        className="max-h-[90dvh] w-full max-w-4xl"
+      >
+        <div className="mb-4 grid gap-3 border-b border-[#252b27] pb-4 sm:grid-cols-2 sm:gap-6">
+          <ModeSelector
+            label="Time of day"
+            shortcut="N"
+            options={['day', 'night', 'cycle'] as const}
+            value={settings.timeOfDay}
+            onSelect={(timeOfDay) => settings.updateSettings({ timeOfDay })}
+          />
+          <ModeSelector
+            label="Weather"
+            shortcut="P"
+            options={['clear', 'rain', 'dynamic'] as const}
+            value={settings.weather}
+            onSelect={(weather) => settings.updateSettings({ weather })}
+          />
+        </div>
+        <div className="grid gap-5 md:grid-cols-2">
+          {/* Rendering & Quality */}
+          <div className="space-y-2.5">
+            <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
+              GRAPHICS PIPELINE
             </div>
 
-            {/* Camera, Controls & Audio */}
-            <div className="space-y-3">
-              <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
-                CAMERA &amp; AUDIO
-              </div>
-
-              <TacticalSlider
-                label="Mouse Sensitivity"
-                value={settings.mouseSensitivity}
-                min={0.2}
-                max={2.5}
-                step={0.05}
-                onChange={(mouseSensitivity) => settings.updateSettings({ mouseSensitivity })}
-              />
-
-              <TacticalSlider
-                label="Field Of View"
-                value={settings.fov}
-                min={50}
-                max={90}
-                step={1}
-                formatValue={(v) => `${Math.round(v)} DEG`}
-                onChange={(fov) => settings.updateSettings({ fov })}
-              />
-
-              {toggleRow('Invert Look Y-Axis', settings.invertY, () =>
-                settings.updateSettings({ invertY: !settings.invertY }),
-              )}
-
-              <TacticalSlider
-                label="Master Audio Gain"
-                value={settings.masterVolume}
-                min={0}
-                max={1}
-                step={0.05}
-                formatValue={(v) => `${Math.round(v * 100)}%`}
-                onChange={(masterVolume) => settings.updateSettings({ masterVolume })}
-              />
-
-              {toggleRow('Audio Output Mute', settings.muted, () =>
-                settings.updateSettings({ muted: !settings.muted }),
-              )}
-
-              <div className="border-t border-[#252b27] pt-2">
-                <div className="mb-1.5 font-mono text-[10px] tracking-[0.14em] text-[#7f8078] uppercase">
-                  RESERVED BINDINGS
-                </div>
-                <div className="max-h-32 space-y-1 overflow-y-auto border border-[#252b27] bg-[#0d0f0e] p-2 font-mono text-[10px]">
-                  {actions.map((action) => (
-                    <div key={action} className="flex items-center justify-between gap-2">
-                      <span className="text-[#7f8078]">{ACTION_LABELS[action]}</span>
-                      <span className="text-[#b8b6ad]">
-                        {DEFAULT_KEY_BINDINGS[action].join(' / ')}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {QUALITY_PRESET_ORDER.map((presetId) => {
+                const active = settings.qualityPreset === presetId;
+                return (
+                  <button
+                    key={presetId}
+                    type="button"
+                    onClick={() => settings.setQualityPreset(presetId)}
+                    className={`cursor-pointer border py-1.5 font-mono text-[11px] uppercase transition-colors ${
+                      active
+                        ? 'border-[#879974] bg-[#283225] text-[#e6e4dc]'
+                        : 'border-[#2d342f] bg-[#141816] text-[#7f8078] hover:text-[#b8b6ad]'
+                    }`}
+                  >
+                    {QUALITY_PRESETS[presetId].label}
+                  </button>
+                );
+              })}
             </div>
+
+            <TacticalSlider
+              label="Resolution Scale"
+              value={settings.resolutionScale}
+              min={0.5}
+              max={1.0}
+              step={0.05}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(resolutionScale) => settings.updateSettings({ resolutionScale })}
+            />
+
+            <TacticalSlider
+              label="Tone Exposure"
+              value={settings.exposure}
+              min={0.6}
+              max={1.6}
+              step={0.05}
+              onChange={(exposure) => settings.updateSettings({ exposure })}
+            />
+
+            {toggleRow('Dynamic Shadows', settings.shadowsEnabled, () =>
+              settings.updateSettings({ shadowsEnabled: !settings.shadowsEnabled }),
+            )}
+
+            {toggleRow('Post-Processing Pass', settings.postProcessingEnabled, () =>
+              settings.updateSettings({
+                postProcessingEnabled: !settings.postProcessingEnabled,
+              }),
+            )}
+
+            {toggleRow('Rapier Physics Wireframe', settings.physicsDebug, () =>
+              settings.updateSettings({ physicsDebug: !settings.physicsDebug }),
+            )}
           </div>
 
-          <div className="mt-6 flex flex-col gap-2 border-t border-[#252b27] pt-4 sm:flex-row">
-            <TacticalButton variant="amber" onClick={() => settings.resetDefaults()}>
-              Restore Defaults
-            </TacticalButton>
-            <TacticalButton variant="primary" onClick={() => engine?.closeSettings()}>
-              Apply &amp; Return
-            </TacticalButton>
+          {/* Camera, Controls & Audio */}
+          <div className="space-y-2.5">
+            <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
+              CAMERA &amp; AUDIO
+            </div>
+
+            <TacticalSlider
+              label="Mouse Sensitivity"
+              value={settings.mouseSensitivity}
+              min={0.2}
+              max={2.5}
+              step={0.05}
+              onChange={(mouseSensitivity) => settings.updateSettings({ mouseSensitivity })}
+            />
+
+            <TacticalSlider
+              label="Field Of View"
+              value={settings.fov}
+              min={50}
+              max={90}
+              step={1}
+              formatValue={(v) => `${Math.round(v)} DEG`}
+              onChange={(fov) => settings.updateSettings({ fov })}
+            />
+
+            {toggleRow('Invert Look Y-Axis', settings.invertY, () =>
+              settings.updateSettings({ invertY: !settings.invertY }),
+            )}
+
+            <TacticalSlider
+              label="Master Audio Gain"
+              value={settings.masterVolume}
+              min={0}
+              max={1}
+              step={0.05}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(masterVolume) => settings.updateSettings({ masterVolume })}
+            />
+
+            {toggleRow('Audio Output Mute', settings.muted, () =>
+              settings.updateSettings({ muted: !settings.muted }),
+            )}
           </div>
-        </TacticalPanel>
-      </div>
+        </div>
+
+        <div className="mt-5 border-t border-[#252b27] pt-3">
+          <div className="mb-2 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
+            KEY BINDINGS
+          </div>
+          <div className="grid gap-x-5 gap-y-1 border border-[#252b27] bg-[#0d0f0e] p-3 font-mono text-[10px] sm:grid-cols-2 lg:grid-cols-3">
+            {actions.map((action) => (
+              <div
+                key={action}
+                className="flex items-center justify-between gap-2 border-b border-[#191e1b] py-1 last:border-none"
+              >
+                <span className="truncate text-[#8d948d]">{ACTION_LABELS[action]}</span>
+                <span className="shrink-0 text-[#e8aa42]">
+                  {formatBindingList(DEFAULT_KEY_BINDINGS[action])}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </TacticalPanel>
     </div>
   );
 }

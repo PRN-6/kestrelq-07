@@ -64,6 +64,8 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
           { state: 'ready', anchor: [0, 0, 0] },
           { state: 'ready', anchor: [0, 0, 0] },
         ],
+        skid: 0,
+        minigun: { traverse: 0, elevation: 0, spin: 0, firing: false },
       },
       100,
       1000,

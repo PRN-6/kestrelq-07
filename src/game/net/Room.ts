@@ -22,7 +22,9 @@ export interface RoomEvents {
 
 const ROOM_ONLY = new Set<Message['t']>(['hello', 'welcome', 'players', 'refused', 'bye']);
 /** Only the host decides about the battle itself. */
-const HOST_ONLY = new Set<Message['t']>(['start', 'reset', 'legion', 'pulse', 'hit', 'hurt']);
+const HOST_ONLY = new Set<Message['t']>([
+  ...(['start', 'reset', 'legion', 'pulse', 'hit', 'hurt', 'siege', 'shell'] as const),
+]);
 
 /**
  * The people playing together. Everyone is connected to the host, who passes

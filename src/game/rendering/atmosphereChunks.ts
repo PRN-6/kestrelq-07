@@ -4,11 +4,7 @@ import * as THREE from 'three';
 export const SUN_OFFSET = new THREE.Vector3(30, 28, -58);
 export const SUN_DIRECTION = SUN_OFFSET.clone().normalize();
 
-const sun = SUN_DIRECTION.toArray()
-  .map((v) => v.toFixed(5))
-  .join(',');
-
-/** Haze settles on the valley floor and glows around the sun. */
+/** Low haze follows the sky colour. The dome and shaft pass supply directional glow. */
 const FOG_FRAGMENT = /* glsl */ `
 #ifdef USE_FOG
   vec3 fogRay = vFogView * mat3( viewMatrix );
@@ -19,14 +15,8 @@ const FOG_FRAGMENT = /* glsl */ `
     * ( abs( fogClimb ) > .001 ? ( 1. - exp( - fogClimb ) ) / fogClimb : 1. );
   float fogDepth = fogDensity * fogRange * min( fogColumn, 1.6 );
   float fogFactor = 1. - exp( - fogDepth * fogDepth - fogDepth * .035 );
-  float fogSun = max( dot( fogDirection, vec3( ${sun} ) ), 0. );
   vec3 fogAir = mix( fogColor, fogColor * vec3( .74, .88, 1.1 ), smoothstep( .0, .3, fogDirection.y ) );
-  vec3 fogGlow = vec3( 1., .68, .37 ) * ( .15 * pow( fogSun, 5. ) + .34 * pow( fogSun, 26. ) );
-  #ifdef TONE_MAPPING
-    // Without post-processing the haze is blended in display space.
-    fogGlow *= .42;
-  #endif
-  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogAir + fogGlow, min( fogFactor, .94 ) );
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogAir, min( fogFactor, .985 ) );
 #endif
 `;
 

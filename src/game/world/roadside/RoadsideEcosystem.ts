@@ -27,6 +27,7 @@ import {
   type DetailLevel,
 } from '@/game/rendering/detailLevels';
 import { Pool } from './Pool';
+import type { Weather } from '@/game/rendering/Weather';
 import {
   applyFoliageWindAndCrushShader,
   detailRatios,
@@ -72,6 +73,7 @@ export interface FullMapRoadsideLayout {
 }
 
 export interface RoadsideEcosystemOptions {
+  readonly weather?: Weather;
   readonly heightAt?: SurfaceSampler;
   readonly isClearOfScenery?: ClearanceChecker;
   readonly physicsWorld: PhysicsWorld;
@@ -688,6 +690,7 @@ export class RoadsideEcosystem {
     // Create map-wide shallow footfall pools (mirror pass stays disabled until observer nears)
     for (const p of this.layout.pools) {
       const pool = new Pool(p.y, {
+        weather: options.weather,
         x: p.x,
         z: p.z,
         scale: p.scale,
@@ -771,7 +774,8 @@ export class RoadsideEcosystem {
         inst.visible = false;
         inst.receiveShadow = true;
         inst.castShadow = !proto.plant && Boolean(mat.map);
-        if (proto.plant) inst.layers.set(GROUND_COVER_LAYER);
+        // Puddles mirror the sky and whatever stands tall, not stones and herbs.
+        inst.layers.set(GROUND_COVER_LAYER);
         this.root.add(inst);
         return inst;
       });

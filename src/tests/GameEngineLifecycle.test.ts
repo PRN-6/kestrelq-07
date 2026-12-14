@@ -72,6 +72,7 @@ vi.mock('@/game/rendering/PostProcessing', () => {
       isEnabled = false;
       isBloomEnabled = false;
       setActiveCamera = vi.fn();
+      setShockFronts = vi.fn();
       applyQualityConfig = vi.fn();
       setSize = vi.fn();
       render = vi.fn();
@@ -81,8 +82,13 @@ vi.mock('@/game/rendering/PostProcessing', () => {
 });
 
 import { GameEngine, type EngineSettingsPayload } from '@/game/core/GameEngine';
+import type { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
+import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
+import { GODOWN_SPAWNS } from '@/game/world/environments/Godown';
 
 const BASE_SETTINGS: EngineSettingsPayload = {
+  timeOfDay: 'day',
+  weather: 'clear',
   qualityPreset: 'high',
   resolutionScale: 1,
   exposure: 1.05,
@@ -115,7 +121,22 @@ describe('GameEngine lifecycle & StrictMode cleanup', () => {
     expect(phases).toEqual(['loading', 'menu']);
     expect(container.querySelectorAll('[data-testid="game-canvas"]')).toHaveLength(1);
 
+    // A siege begins in the fortress, free roam behind the doors of the godown.
+    const pilot = () => {
+      const mech = Reflect.get(engine1, 'playerMech') as PlayerMechProxy;
+      const { x, z } = mech.object3D.position;
+      return { x, z };
+    };
+    engine1.startSiege();
+    expect(pilot()).toEqual({ x: PILOT_SPAWNS[0]!.x, z: PILOT_SPAWNS[0]!.z });
+    engine1.returnToMainMenu();
     engine1.enterSandbox();
+    expect(engine1.currentPhase).toBe('playing');
+    expect(pilot()).toEqual({ x: GODOWN_SPAWNS[0]!.x, z: GODOWN_SPAWNS[0]!.z });
+
+    engine1.openSettings();
+    expect(engine1.currentPhase).toBe('settings');
+    engine1.closeSettings();
     expect(engine1.currentPhase).toBe('playing');
 
     engine1.pause();

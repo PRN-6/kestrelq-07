@@ -6,6 +6,8 @@ export type AudioCategory = 'sfx' | 'ambience' | 'ui';
 export interface PlaySoundOptions {
   readonly volume?: number;
   readonly rate?: number;
+  /** -1 is fully left, 1 fully right. */
+  readonly pan?: number;
 }
 
 interface RegisteredSound {
@@ -20,6 +22,32 @@ const HAS_AUDIO_RUNTIME =
   (typeof window.AudioContext !== 'undefined' ||
     typeof (window as { webkitAudioContext?: unknown }).webkitAudioContext !== 'undefined');
 
+const OPEN_HZ = 20000;
+
+/** Howler owns one output for the whole page, so this is set up only once. */
+let masterFilter: BiquadFilterNode | null = null;
+
+/**
+ * Puts a limiter behind the mix, so ten explosions at once stay loud instead of
+ * distorting, and a filter that can close when a blast deafens the pilot.
+ */
+function installMasterChain(): void {
+  const { ctx, masterGain } = Howler as { ctx?: AudioContext; masterGain?: GainNode };
+  if (masterFilter || !ctx?.createDynamicsCompressor || !masterGain) return;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = OPEN_HZ;
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -11;
+  limiter.knee.value = 8;
+  limiter.ratio.value = 9;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.16;
+  masterGain.disconnect();
+  masterGain.connect(filter).connect(limiter).connect(ctx.destination);
+  masterFilter = filter;
+}
+
 export class AudioManager {
   private readonly sounds = new Map<string, RegisteredSound>();
   private masterVolume = 0.8;
@@ -31,6 +59,7 @@ export class AudioManager {
 
   constructor() {
     Howler.volume(this.masterVolume);
+    if (HAS_AUDIO_RUNTIME) installMasterChain();
   }
 
   get hasAudioRuntime(): boolean {
@@ -115,7 +144,24 @@ export class AudioManager {
     if (options?.rate !== undefined) {
       entry.howl.rate(clamp(options.rate, 0.5, 2.0), soundId);
     }
+    if (options?.pan !== undefined && Math.abs(options.pan) > 0.04) {
+      entry.howl.stereo(clamp(options.pan, -1, 1), soundId);
+    }
     return soundId;
+  }
+
+  /** Dulls everything for a moment, the way a close blast does. 1 is the strongest. */
+  muffle(strength: number): void {
+    if (this.disposed || !masterFilter) return;
+    const now = masterFilter.context.currentTime;
+    const { frequency } = masterFilter;
+    const floor = OPEN_HZ * (500 / OPEN_HZ) ** clamp(strength, 0, 1);
+    if (floor > frequency.value * 1.05) return;
+    frequency.cancelScheduledValues(now);
+    frequency.setValueAtTime(Math.max(40, frequency.value), now);
+    // Let the crack through first, then close, then recover.
+    frequency.setTargetAtTime(floor, now + 0.07, 0.03);
+    frequency.setTargetAtTime(OPEN_HZ, now + 0.3 + strength * 0.5, 0.35 + strength * 0.4);
   }
 
   setSoundVolume(id: string, volumeMultiplier: number, soundId?: number): void {
@@ -175,6 +221,13 @@ export class AudioManager {
     } else {
       entry.howl.stop();
     }
+  }
+
+  /** Forgets any ringing in the ears, for example when a battle restarts. */
+  clearMuffle(): void {
+    if (!masterFilter) return;
+    masterFilter.frequency.cancelScheduledValues(0);
+    masterFilter.frequency.value = OPEN_HZ;
   }
 
   stopLooping(): void {

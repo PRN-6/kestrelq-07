@@ -1,4 +1,11 @@
+import type { HitSurface } from '@/game/physics/CollisionGroups';
 import * as THREE from 'three';
+import { Ejecta } from '@/game/systems/animation/Ejecta';
+import { ScorchMarks } from '@/game/systems/animation/ScorchMarks';
+import { ShockFronts } from '@/game/systems/animation/ShockFronts';
+import { WreckSmoke } from '@/game/systems/animation/WreckSmoke';
+import { SUN_DIRECTION } from '@/game/rendering/atmosphereChunks';
+import { heightAt } from '@/game/world/terrain/Valley';
 
 type Point = { x: number; y: number; z: number };
 const tau = Math.PI * 2;
@@ -169,20 +176,63 @@ class Layer {
   }
 }
 
+/** What a round struck decides what flies off it. */
+
+const DIRT = ['#2c2219', '#3d3023', '#1d1712', '#574532'].map((hex) => new THREE.Color(hex));
+const RUBBLE = ['#8b857a', '#6d675e', '#a39b8d', '#57524b'].map((hex) => new THREE.Color(hex));
+const PLATE = ['#2a3036', '#4a4f52', '#16191b', '#5d4a38'].map((hex) => new THREE.Color(hex));
+const BRASS = new THREE.Color('#a8793a');
+const SPARK = new THREE.Color(9, 5.2, 1.7);
+const EMBER = new THREE.Color(7, 2.6, 0.5);
+const THROWN = { earth: DIRT, concrete: RUBBLE, steel: PLATE } as const;
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Every short-lived battle effect: muzzle blasts, explosions, bullet strikes
+ * and the dust under the feet. Each call writes a few instances into fixed
+ * buffers and the GPU does the rest.
+ */
 export class MechEffects {
+  /** Only shell contacts confirmed against the valley floor reshape the terrain. */
+  onCrater?: (point: THREE.Vector3, size: number) => void;
+  readonly shocks: ShockFronts;
+  readonly scorch: ScorchMarks;
   private readonly smoke = new Layer(160, false);
-  private readonly shine = new Layer(96, true);
-  private readonly flash = new THREE.PointLight(0xffcc82, 0, 14);
-  private readonly fire = new THREE.PointLight(0xff9339, 0, 21);
+  private readonly shine = new Layer(260, true);
+  private readonly haze: WreckSmoke;
+  private readonly clods: Ejecta;
+  private readonly sparks: Ejecta;
+  private readonly flash = new THREE.PointLight(0xffcc82, 0, 18);
+  private readonly fire = new THREE.PointLight(0xff9339, 0, 30);
   private readonly tip = new THREE.Vector3();
+  private readonly way = new THREE.Vector3();
+  private readonly side = new THREE.Vector3();
+  private readonly lift = new THREE.Vector3();
   private seed = 73;
-  constructor(group: THREE.Group) {
+
+  constructor(
+    group: THREE.Group,
+    sunDirection: THREE.Vector3 = SUN_DIRECTION,
+    private readonly groundAt: (x: number, z: number) => number = heightAt,
+  ) {
     group.add(this.smoke.mesh, this.shine.mesh, this.flash, this.fire);
+    this.haze = new WreckSmoke(group, sunDirection, 900);
+    this.haze.mesh.name = 'Gun smoke and blast dust';
+    this.clods = new Ejecta(group, false, 900);
+    this.sparks = new Ejecta(group, true, 420);
+    this.shocks = new ShockFronts(group);
+    this.scorch = new ScorchMarks(group, groundAt);
   }
+
   private rand() {
     this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
     return this.seed / 4294967296;
   }
+
+  private spread(range: number) {
+    return (this.rand() * 2 - 1) * range;
+  }
+
   footfall(p: Point, vx: number, vz: number, impact: number) {
     const speed = Math.hypot(vx, vz);
     if (speed < 4 && impact < 0.12) return;
@@ -207,122 +257,423 @@ export class MechEffects {
       );
     }
   }
-  burst(p: THREE.Vector3, dir: THREE.Vector3) {
-    const q = this.tip.copy(p).addScaledVector(dir, 0.39);
-    this.flash.position.copy(q);
-    this.flash.intensity = 84;
-    this.shine.emit(q, 0, 0, 0, 0.14, 3.2, 3.2, 0xff9423, 1);
-    this.shine.emit(q, 0, 0, 0, 0.105, 2.1, 2.1, 0xfffac7, 1);
-    this.shine.emit(q, 0, 0, 0, 0.15, 6.8, 0.14, 0xffbf55, 0.96);
-    for (let j = 0; j < 7; j++) {
-      const a = j * 2.4 + 0.18;
-      this.shine.emit(
-        q,
-        0,
-        0,
-        0,
-        0.072 + 0.042 * this.rand(),
-        1.9 + this.rand() * 2.8,
-        0.2 + 0.33 * this.rand(),
-        0xffce61,
-        0.96,
-        a,
-      );
+
+  /** Gravel thrown ahead of toes that are dragged sideways. */
+  skid(p: Point, vx: number, vz: number, strength: number) {
+    const floor = p.y;
+    for (let i = 0; i < 2 + strength * 3; i++) {
+      this.clods.toss({
+        at: p,
+        velocity: {
+          x: vx * (0.35 + this.rand() * 0.5) + this.spread(1.6),
+          y: 0.8 + this.rand() * 2.6 * strength,
+          z: vz * (0.35 + this.rand() * 0.5) + this.spread(1.6),
+        },
+        life: 0.9,
+        size: 0.025 + this.rand() * 0.05,
+        floor,
+        seed: this.rand(),
+        color: DIRT[i % DIRT.length]!,
+      });
     }
-    for (let j = 0; j < 14; j++) {
-      const a = (tau * j) / 14;
-      this.smoke.emit(
-        q,
-        dir.x * 0.85 + Math.sin(a) * 1.14,
-        dir.y * 0.85 + 0.55 + Math.cos(a) * 0.79,
-        dir.z * 0.85 + Math.cos(a) * 0.84,
-        0.52 + this.rand() * 0.36,
-        1.39 + this.rand(),
-        1.28 + this.rand(),
-        j % 2 ? 0xad9f8f : 0x867868,
-        0.38,
-        a,
-        0.72,
-        0.026 * this.rand(),
-      );
-    }
-  }
-  pulseFlash(p: Point, impact: boolean) {
-    const size = impact ? 1.55 : 0.85;
-    this.shine.emit(p, 0, 0, 0, 0.14, size, size, 0xff4924, 1);
-    this.shine.emit(p, 0, 0, 0, 0.1, size * 1.8, size * 0.15, 0xffdeaa, 1);
+    this.haze.emit({
+      ...{ x: p.x, y: p.y + 0.12, z: p.z, rise: 0.35, spread: 0.2, life: 1.3 },
+      ...{ size: 0.34 + strength * 0.3, heat: 0, opacity: 0.2 + strength * 0.22, tone: 0.72 },
+      kick: { x: vx * 0.09, y: 0.12, z: vz * 0.09 },
+    });
   }
 
-  impact(p: THREE.Vector3, normal: THREE.Vector3) {
-    this.fire.position.copy(p).addScaledVector(normal, 0.86);
-    this.fire.intensity = 182;
-    this.shine.emit(p, 0, 0.3, 0, 0.235, 7, 7, 0xffbd61, 1);
-    this.shine.emit(p, 0, 0.29, 0, 0.195, 14, 0.45, 0xffdec0, 1);
-    for (let i = 0; i < 32; i++) {
-      const a = i * 2.4,
-        d = 0.6 + 2.5 * this.rand(),
-        h = 0.6 + this.rand() * 3.8;
-      const x = Math.sin(a) * d + normal.x * 0.94,
-        z = Math.cos(a) * d + normal.z * 0.94;
-      const delay = this.rand() * 0.09;
-      this.smoke.emit(
-        p,
-        x,
-        h,
-        z,
-        1.03 + this.rand() * 0.72,
-        3.2 + this.rand() * 1.9,
-        3 + this.rand() * 1.9,
-        i % 2 ? 0x514a47 : 0x826e61,
-        0.73,
-        a,
-        0.48,
-        delay,
-      );
+  /** The main gun: flash, pressure wave, smoke jet and dust beaten off the ground. */
+  burst(p: THREE.Vector3, dir: THREE.Vector3, size = 1) {
+    const q = this.tip.copy(p).addScaledVector(dir, 0.39);
+    this.light(this.flash, q, 150 * size);
+    this.shine.emit(q, 0, 0, 0, 0.14, 4.2 * size, 4.2 * size, 0xff9423, 1);
+    this.shine.emit(q, 0, 0, 0, 0.1, 2.7 * size, 2.7 * size, 0xfffac7, 1);
+    this.shine.emit(q, 0, 0, 0, 0.15, 8.4 * size, 0.18, 0xffbf55, 0.96);
+    for (let j = 0; j < 8; j++) {
+      const a = j * 2.4 + 0.18;
+      const w = (2 + this.rand() * 3.4) * size;
+      const h = (0.22 + 0.36 * this.rand()) * size;
+      this.shine.emit(q, 0, 0, 0, 0.07 + 0.045 * this.rand(), w, h, 0xffce61, 0.96, a);
+    }
+    // A tongue of burning gas follows the shell out of the barrel.
+    for (let j = 0; j < 6; j++) {
+      const reach = (0.6 + j * 0.75) * size;
       this.shine.emit(
-        p,
-        x * 0.67,
-        h * 0.56,
-        z * 0.67,
-        0.27 + this.rand() * 0.31,
-        2.76,
-        2.24,
-        i % 2 ? 0xff4206 : 0xff9014,
-        0.76,
-        a,
-        2.13,
-        delay,
-      );
-      this.shine.emit(
-        p,
-        x * 1.72,
-        h * 1.38,
-        z * 1.72,
-        0.24 + this.rand() * 0.23,
-        1.84,
-        0.116,
-        0xffdf83,
-        1,
-        0,
-        -3,
+        q,
+        dir.x * reach,
+        dir.y * reach,
+        dir.z * reach,
+        0.11 + this.rand() * 0.07,
+        (2.1 - j * 0.22) * size,
+        (1.8 - j * 0.2) * size,
+        j % 2 ? 0xff7a1c : 0xffb347,
+        0.8,
+        this.rand() * tau,
+        2.4,
       );
     }
+    this.shocks.dome(q, 8.5 * size, 0.3, 0.6 * size, 0.55 * size);
+    for (let j = 0; j < 3; j++) {
+      const at = this.way.copy(q).addScaledVector(dir, (1.4 + j * 2.6) * size);
+      this.shocks.ring(at, dir, (2.1 - j * 0.35) * size, 0.42 + j * 0.08, 0.5);
+    }
+    this.frame(dir);
+    for (let j = 0; j < 9; j++) {
+      const reach = (0.8 + this.rand() * 4.6) * size;
+      this.haze.emit({
+        ...{ x: q.x, y: q.y, z: q.z, rise: 0.3, spread: 0.12, life: 1.5 + this.rand() * 1.5 },
+        ...{
+          size: (0.46 + reach * 0.07) * size,
+          heat: j < 4 ? 0.7 : 0.1,
+          opacity: 0.4,
+          tone: 0.82,
+        },
+        kick: this.cone(dir, reach, 0.55 * size),
+      });
+    }
+    this.groundWash(q, dir, size);
   }
+
+  /** Pressure pressing down on dry soil: a ring of dust around the gun. */
+  private groundWash(q: THREE.Vector3, dir: THREE.Vector3, size: number) {
+    const floor = this.groundAt(q.x, q.z);
+    const clearance = q.y - floor;
+    if (clearance < 0 || clearance > 4.6 * size) return;
+    const strength = 1 - clearance / (4.6 * size);
+    const count = Math.round(8 + 6 * strength);
+    for (let j = 0; j < count; j++) {
+      const a = ((j + this.rand() * 0.6) / count) * tau;
+      const reach = (2 + this.rand() * 2.2) * size;
+      const x = q.x + Math.cos(a) * 0.9,
+        z = q.z + Math.sin(a) * 0.9;
+      this.haze.emit({
+        ...{ x, y: floor + 0.18, z, rise: 0.22, spread: 0.2, life: 1.3 + this.rand() * 1.1 },
+        ...{ size: 0.6 * size, heat: 0, opacity: 0.24 + 0.2 * strength, tone: 0.74 },
+        kick: {
+          x: Math.cos(a) * reach + dir.x * 1.1,
+          y: 0.15 + this.rand() * 0.3,
+          z: Math.sin(a) * reach + dir.z * 1.1,
+        },
+      });
+    }
+  }
+
+  /** One round from a machine gun. `beat` counts rounds, so smoke is not drawn for each. */
+  rapidShot(p: THREE.Vector3, dir: THREE.Vector3, beat: number, right?: THREE.Vector3) {
+    const q = this.tip.copy(p).addScaledVector(dir, 0.18);
+    this.light(this.flash, q, 26);
+    const w = 0.55 + this.rand() * 0.5;
+    this.shine.emit(q, 0, 0, 0, 0.05, w, w, 0xffd27a, 1);
+    this.shine.emit(q, 0, 0, 0, 0.045, w * 2.3, w * 0.3, 0xffa640, 0.9, this.rand() * tau);
+    this.shine.emit(
+      ...([q, dir.x * 0.5, dir.y * 0.5, dir.z * 0.5] as const),
+      ...([0.06, w * 0.8, w * 0.8, 0xff8a2c, 0.75, this.rand() * tau, 2.4] as const),
+    );
+    if (right) {
+      this.clods.toss({
+        at: { x: p.x - dir.x * 0.7, y: p.y - 0.05, z: p.z - dir.z * 0.7 },
+        velocity: {
+          x: right.x * (2.2 + this.rand()) + this.spread(0.4),
+          y: 1.6 + this.rand() * 1.1,
+          z: right.z * (2.2 + this.rand()) + this.spread(0.4),
+        },
+        life: 1.1,
+        size: 0.014,
+        floor: this.groundAt(p.x, p.z),
+        seed: -0.01 - this.rand(),
+        color: BRASS,
+      });
+    }
+    if (beat % 3 === 0) {
+      this.haze.emit({
+        ...{ x: q.x, y: q.y, z: q.z, rise: 0.45, spread: 0.05, life: 1.1 + this.rand() * 0.7 },
+        ...{ size: 0.2, heat: 0, opacity: 0.24, tone: 0.9 },
+        kick: this.cone(dir, 0.6 + this.rand() * 1.2, 0.12),
+      });
+    }
+  }
+
+  /** Barrels too hot to fire let off steam. */
+  ventSteam(p: Point) {
+    for (let j = 0; j < 12; j++) {
+      this.haze.emit({
+        ...{ x: p.x, y: p.y, z: p.z, rise: 1.1 + this.rand() * 0.8, spread: 0.12 },
+        ...{ life: 1 + this.rand() * 1.1, size: 0.26, heat: 0, opacity: 0.4, tone: 1 },
+        delay: this.rand() * 0.6,
+        kick: { x: this.spread(0.5), y: 0.4 + this.rand() * 0.5, z: this.spread(0.5) },
+      });
+    }
+  }
+
+  /** A bullet striking something: a spurt, chips and sometimes sparks. */
+  bulletHit(p: Point, normal: THREE.Vector3, surface: HitSurface) {
+    const steel = surface === 'steel';
+    if (steel) {
+      this.shine.emit(p, 0, 0, 0, 0.07, 0.55, 0.55, 0xffd58a, 1);
+      this.shine.emit(p, 0, 0, 0, 0.05, 1.1, 0.1, 0xfff0c8, 0.9, this.rand() * tau);
+      this.shower(p, normal, 5, 7, 0.3);
+      return;
+    }
+    this.chips(p, normal, surface, 4, 4.4, 0.045);
+    this.haze.emit({
+      ...{ x: p.x, y: p.y + 0.06, z: p.z, rise: 0.3, spread: 0.06, life: 0.8 + this.rand() * 0.5 },
+      ...{ size: 0.24, heat: 0, opacity: 0.42, tone: surface === 'concrete' ? 0.95 : 0.6 },
+      kick: {
+        x: normal.x * 0.5 + this.spread(0.15),
+        y: normal.y * 0.8 + 0.25,
+        z: normal.z * 0.5 + this.spread(0.15),
+      },
+    });
+  }
+
+  /**
+   * A Legion gun going off. `weight` runs from 0 for a scout to 1 for a heavy
+   * tank. Their propellant burns red and leaves black smoke.
+   */
+  legionMuzzle(p: THREE.Vector3, dir: THREE.Vector3, weight: number) {
+    const size = 0.5 + weight * 0.75;
+    const q = this.tip.copy(p).addScaledVector(dir, 0.25);
+    this.light(this.flash, q, 40 + weight * 110);
+    this.shine.emit(q, 0, 0, 0, 0.15, 3.4 * size, 3.4 * size, 0xff3c16, 1);
+    this.shine.emit(q, 0, 0, 0, 0.1, 2 * size, 2 * size, 0xffd2a0, 1);
+    this.shine.emit(q, 0, 0, 0, 0.13, 6.4 * size, 0.16, 0xff6a32, 0.95);
+    for (let j = 0; j < 5; j++) {
+      const a = j * 2.4 + this.rand();
+      const w = (1.4 + this.rand() * 2.2) * size;
+      this.shine.emit(q, 0, 0, 0, 0.08 + this.rand() * 0.04, w, 0.3 * size, 0xff7a3a, 0.9, a);
+    }
+    if (weight > 0.3) {
+      this.shocks.dome(q, 7 * size, 0.28, 0.42, weight * 0.4);
+      this.shocks.ring(q, dir, 1.7 * size, 0.4, 0.42);
+      this.groundWash(q, dir, size);
+    }
+    this.frame(dir);
+    const puffs = Math.round(4 + weight * 6);
+    for (let j = 0; j < puffs; j++) {
+      const reach = (0.5 + this.rand() * 3.4) * size;
+      this.haze.emit({
+        ...{ x: q.x, y: q.y, z: q.z, rise: 0.45, spread: 0.1, life: 1.5 + this.rand() * 1.8 },
+        ...{
+          size: (0.4 + reach * 0.08) * size,
+          heat: j < 3 ? 0.8 : 0.1,
+          opacity: 0.46,
+          tone: 0.28,
+        },
+        kick: this.cone(dir, reach, 0.45 * size),
+      });
+    }
+  }
+
+  /** The end of a Legion pulse. */
+  pulseHit(p: THREE.Vector3, weight = 0) {
+    const size = 1 + weight * 1.1;
+    this.light(this.fire, p, 40 + weight * 90);
+    this.shine.emit(p, 0, 0, 0, 0.17, 2.2 * size, 2.2 * size, 0xff4924, 1);
+    this.shine.emit(p, 0, 0, 0, 0.11, 3.6 * size, 0.2, 0xffdeaa, 1);
+    this.shower(p, UP, Math.round(7 + weight * 12), 8 + weight * 5, 0.5);
+    this.chips(p, UP, 'earth', Math.round(5 + weight * 14), 6 + weight * 4, 0.07);
+    this.shocks.dome(p, 3 * size, 0.2, 0.34, weight * 0.3);
+    for (let j = 0; j < 4 + weight * 6; j++) {
+      const a = this.rand() * tau;
+      this.haze.emit({
+        ...{ x: p.x, y: p.y, z: p.z, rise: 0.8, spread: 0.2, life: 1.4 + this.rand() * 1.4 },
+        ...{ size: 0.46 * size, heat: j < 2 ? 0.8 : 0, opacity: 0.46, tone: 0.4 },
+        kick: { x: Math.cos(a) * size, y: 0.3 + this.rand() * size, z: Math.sin(a) * size },
+      });
+    }
+    if (weight > 0.3) this.scorch.burn(p, 1 + weight);
+  }
+
+  /**
+   * A shell going off. `size` 1 is the Juggernaut's own gun; a howitzer is
+   * about 1.8. Earth goes up, the wave runs out, then smoke hangs over the spot.
+   */
+  impact(p: THREE.Vector3, normal: THREE.Vector3, size = 1, hit?: HitSurface) {
+    const surface = hit ?? 'earth';
+    const at = this.tip.copy(p).addScaledVector(normal, 0.86 * size);
+    this.light(this.fire, at, 320 * size);
+    this.shine.emit(p, 0, 0.3, 0, 0.21, 9 * size, 9 * size, 0xffbd61, 1);
+    this.shine.emit(p, 0, 0.3, 0, 0.12, 5 * size, 5 * size, 0xfff3cf, 1);
+    this.shine.emit(p, 0, 0.29, 0, 0.18, 17 * size, 0.5, 0xffdec0, 1);
+    // The fireball boils for a moment before it turns to smoke.
+    for (let i = 0; i < 18; i++) {
+      const a = i * 2.4,
+        d = (0.5 + 2 * this.rand()) * size,
+        h = (0.4 + this.rand() * 3) * size;
+      this.shine.emit(
+        p,
+        Math.sin(a) * d + normal.x * size,
+        h,
+        Math.cos(a) * d + normal.z * size,
+        0.28 + this.rand() * 0.34,
+        3 * size,
+        2.5 * size,
+        i % 2 ? 0xff4206 : 0xff9014,
+        0.74,
+        a,
+        2.13,
+        this.rand() * 0.07,
+      );
+    }
+    this.shower(p, normal, Math.round(16 * size), 17 * size, 0.75);
+    const earth = surface === 'earth';
+    this.chips(p, normal, surface, Math.round((earth ? 34 : 24) * size), 12 * size, 0.1 * size);
+    if (earth) this.fountain(p, Math.round(22 * size), size);
+    this.shocks.dome(p, 14 * size, 0.34 + size * 0.06, 0.62, 0.8);
+    this.smokeColumn(p, normal, size, surface);
+    if (hit === 'earth' && this.onCrater) this.onCrater(p, size);
+    else if (earth) this.scorch.burn(p, 2.5 * size);
+  }
+
+  /** Soil driven straight up out of the crater, falling back over seconds. */
+  private fountain(p: Point, count: number, size: number) {
+    for (let i = 0; i < count; i++) {
+      const a = this.rand() * tau,
+        out = this.rand() * 3.4 * size;
+      this.clods.toss({
+        at: { x: p.x + this.spread(0.5), y: p.y + 0.1, z: p.z + this.spread(0.5) },
+        velocity: {
+          x: Math.cos(a) * out,
+          y: (9 + this.rand() * 11) * Math.sqrt(size),
+          z: Math.sin(a) * out,
+        },
+        life: 3.4,
+        size: (0.05 + this.rand() ** 2 * 0.2) * Math.sqrt(size),
+        streak: 0.012,
+        floor: p.y,
+        seed: this.rand(),
+        color: DIRT[i % DIRT.length]!,
+      });
+    }
+  }
+
+  private smokeColumn(p: Point, normal: THREE.Vector3, size: number, surface: HitSurface) {
+    const concrete = surface === 'concrete';
+    for (let i = 0; i < 12; i++) {
+      const a = i * 2.4,
+        out = (0.4 + this.rand() * 1.5) * size;
+      this.haze.emit({
+        ...{ x: p.x, y: p.y + 0.2, z: p.z, rise: 0.7 + this.rand() * 0.8, spread: 0.3 * size },
+        ...{ life: 2.6 + this.rand() * 2.8, size: (0.85 + this.rand() * 0.5) * size },
+        ...{ heat: i < 6 ? 0.88 : 0.35, opacity: 0.74, tone: concrete ? 0.75 : 0.16 },
+        kick: {
+          x: Math.cos(a) * out + normal.x * 1.6 * size,
+          y: (0.8 + (i / 12) * 4.4) * size,
+          z: Math.sin(a) * out + normal.z * 1.6 * size,
+        },
+      });
+    }
+    // The wave scours a low ring of dust out along the ground.
+    for (let i = 0; i < 12; i++) {
+      const a = ((i + this.rand() * 0.5) / 12) * tau,
+        out = (3.4 + this.rand() * 2.6) * size;
+      this.haze.emit({
+        ...{ x: p.x, y: p.y + 0.25, z: p.z, rise: 0.24, spread: 0.4 },
+        ...{ life: 1.7 + this.rand() * 1.4, size: 0.85 * size, heat: 0 },
+        ...{ opacity: 0.34, tone: concrete ? 0.95 : 0.66 },
+        kick: { x: Math.cos(a) * out, y: 0.25, z: Math.sin(a) * out },
+      });
+    }
+  }
+
+  private chips(
+    p: Point,
+    normal: THREE.Vector3,
+    surface: HitSurface,
+    count: number,
+    speed: number,
+    size: number,
+  ) {
+    const colors = THROWN[surface];
+    for (let i = 0; i < count; i++) {
+      const pace = speed * (0.35 + this.rand() * 0.75);
+      this.clods.toss({
+        at: p,
+        velocity: {
+          x: (normal.x + this.spread(0.75)) * pace,
+          y: (normal.y * 0.6 + 0.25 + this.rand() * 0.6) * pace,
+          z: (normal.z + this.spread(0.75)) * pace,
+        },
+        life: 2.4,
+        size: size * (0.4 + this.rand() ** 2 * 1.5),
+        floor: Math.min(p.y, this.groundAt(p.x, p.z)),
+        seed: this.rand(),
+        color: colors[i % colors.length]!,
+      });
+    }
+  }
+
+  private shower(p: Point, normal: THREE.Vector3, count: number, speed: number, life: number) {
+    for (let i = 0; i < count; i++) {
+      const pace = speed * (0.3 + this.rand());
+      this.sparks.toss({
+        at: p,
+        velocity: {
+          x: (normal.x * 0.7 + this.spread(0.9)) * pace,
+          y: (normal.y * 0.5 + this.rand() * 0.9) * pace,
+          z: (normal.z * 0.7 + this.spread(0.9)) * pace,
+        },
+        life: life * (0.5 + this.rand() * 0.8),
+        size: 0.028,
+        streak: 0.03,
+        floor: -1000,
+        seed: this.rand(),
+        color: i % 3 ? SPARK : EMBER,
+      });
+    }
+  }
+
+  private light(lamp: THREE.PointLight, at: THREE.Vector3, power: number) {
+    if (lamp.intensity > power * 1.4) return;
+    lamp.position.copy(at);
+    lamp.intensity = power;
+  }
+
+  /** Two directions across the line of fire. */
+  private frame(dir: THREE.Vector3) {
+    this.side.crossVectors(dir, UP);
+    if (this.side.lengthSq() < 1e-4) this.side.set(1, 0, 0);
+    this.side.normalize();
+    this.lift.crossVectors(this.side, dir);
+  }
+
+  /** A throw along `dir`, scattered sideways. Uses the last `frame`. */
+  private cone(dir: THREE.Vector3, reach: number, width: number): THREE.Vector3Like {
+    const a = this.rand() * tau,
+      w = this.rand() * width;
+    const u = Math.cos(a) * w,
+      v = Math.sin(a) * w;
+    return {
+      x: dir.x * reach + this.side.x * u + this.lift.x * v,
+      y: dir.y * reach + this.side.y * u + this.lift.y * v,
+      z: dir.z * reach + this.side.z * u + this.lift.z * v,
+    };
+  }
+
   update(dt: number) {
     this.smoke.advance(dt);
     this.shine.advance(dt);
+    this.haze.advance(dt);
+    this.clods.advance(dt);
+    this.sparks.advance(dt);
+    this.shocks.advance(dt);
     this.flash.intensity *= Math.exp(-25 * dt);
-    this.fire.intensity *= Math.exp(-10 * dt);
+    this.fire.intensity *= Math.exp(-9 * dt);
   }
+
   reset() {
-    this.smoke.reset();
-    this.shine.reset();
+    for (const part of [this.smoke, this.shine, this.haze, this.clods, this.sparks]) part.reset();
+    this.shocks.reset();
+    this.scorch.reset();
     this.fire.intensity = this.flash.intensity = 0;
   }
+
   dispose() {
     this.reset();
-    this.smoke.dispose();
-    this.shine.dispose();
+    for (const part of [this.smoke, this.shine, this.haze, this.clods, this.sparks]) part.dispose();
+    this.shocks.dispose();
+    this.scorch.dispose();
     this.flash.removeFromParent();
     this.fire.removeFromParent();
     this.flash.dispose();

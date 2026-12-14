@@ -1,11 +1,16 @@
 export type GamePhase =
-  'booting' | 'loading' | 'menu' | 'playing' | 'paused' | 'settings' | 'error';
+  'booting' | 'loading' | 'menu' | 'playing' | 'paused' | 'settings' | 'debrief' | 'error';
 
 export type CameraMode = 'third-person' | 'cockpit' | 'debug-orbit';
 
 export type FutureCameraMode = CameraMode | 'over-the-shoulder' | 'weapon-aim' | 'cinematic';
 
 export type QualityPresetName = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface WorldSettings {
+  readonly timeOfDay: 'day' | 'night' | 'cycle';
+  readonly weather: 'clear' | 'rain' | 'dynamic';
+}
 
 export type ShadowFilterMode = 'pcf' | 'pcf-soft';
 
@@ -72,7 +77,16 @@ export interface LoadingProgressInfo {
 
 export type GrappleState = 'ready' | 'flying' | 'attached' | 'pulling' | 'miss';
 
+export type WeaponId = 'cannon' | 'minigun';
+
 export interface ReticleTelemetry {
+  readonly weapon: WeaponId;
+  readonly minigunBurstRemaining: number;
+  /** Minigun barrels: 0 is cold, 1 has seized. */
+  readonly heat: number;
+  readonly overheated: boolean;
+  /** Minigun barrel speed, 1 when it can fire. */
+  readonly spin: number;
   readonly grappleLeft: GrappleState;
   readonly grappleRight: GrappleState;
   readonly visible: boolean;
@@ -89,6 +103,8 @@ export type EnemyThreatLevel = 'standard' | 'hard';
 
 /** One shell's effect on the machine it hurt most. */
 export interface CombatHitInfo {
+  /** Part of a minigun burst, so the marker should stay subtle. */
+  readonly rapid?: boolean;
   readonly unitId: string;
   readonly name: string;
   readonly damage: number;
@@ -128,6 +144,43 @@ export interface CombatSectorInfo {
   readonly total: number;
 }
 
+/** Free roam against the garrison, or holding the fortress against waves. */
+export type BattleMode = 'patrol' | 'siege';
+
+export type SiegePhase = 'prepare' | 'assault' | 'lull' | 'won' | 'lost';
+
+export interface SiegeInfo {
+  readonly phase: SiegePhase;
+  /** The wave on the field, or the one that comes next. Counts from 1. */
+  readonly wave: number;
+  readonly waves: number;
+  readonly waveName: string;
+  /** Seconds until the next wave, while nobody is attacking. */
+  readonly seconds: number;
+  readonly hostiles: number;
+  readonly kills: number;
+  readonly elapsed: number;
+  /** What is left of the command bunker, 0 to 1. */
+  readonly core: number;
+  /** The same for every part, in the order of the fortress plan. */
+  readonly parts: readonly number[];
+  readonly shells: number;
+  readonly repairing: boolean;
+}
+
+export interface SiegeNotice {
+  readonly title: string;
+  readonly text: string;
+  readonly tone: 'info' | 'warning' | 'danger' | 'success';
+}
+
+export interface SiegeBlip {
+  readonly x: number;
+  readonly z: number;
+  readonly kind: 'self' | 'ally' | 'light' | 'heavy' | 'artillery' | 'shell';
+  readonly yaw?: number;
+}
+
 export interface RoomPlayerStatus {
   readonly id: number;
   readonly name: string;
@@ -154,12 +207,17 @@ export interface EngineEventMap {
   'camera:modeChanged': { mode: CameraMode };
   'pointerLock:changed': { locked: boolean };
   'physicsDebug:changed': { enabled: boolean };
+  'world:changed': Partial<WorldSettings>;
   'sandbox:reset': { timestamp: number };
   'combat:hit': CombatHitInfo;
   'combat:status': CombatStatusInfo;
   'combat:defense': PlayerDefenseInfo;
   'combat:target': { target: CombatTargetInfo | null };
   'combat:sector': { sector: CombatSectorInfo | null };
+  'battle:mode': { mode: BattleMode };
+  'siege:changed': SiegeInfo | null;
+  'siege:notice': SiegeNotice;
+  'siege:map': { blips: readonly SiegeBlip[] };
   'room:changed': CoopRoomState;
   'room:notice': { text: string };
   'engine:error': EngineErrorInfo;

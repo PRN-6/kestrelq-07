@@ -1,0 +1,261 @@
+/* Uses the colours and sizes that SandboxHud.css sets on .flight-hud. */
+.siege-status {
+  position: absolute;
+  top: max(clamp(16px, 3vh, 42px), env(safe-area-inset-top));
+  left: 50%;
+  width: min(25em, calc(100vw - 22em));
+  min-width: 19em;
+  transform: translateX(-50%);
+  isolation: isolate;
+  font-weight: 600;
+  text-shadow:
+    0 1px 3px #02090e,
+    0 0 9px #02090e99;
+}
+
+.siege-status::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -3em -5em -2.2em;
+  background: radial-gradient(ellipse at 50% 36%, #040c16b8 0%, #07111b70 42%, transparent 72%);
+}
+
+.siege-line,
+.siege-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.8em;
+  white-space: nowrap;
+}
+
+.siege-line {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.siege-line > * {
+  flex: 1 0 0;
+}
+
+.siege-line b {
+  color: white;
+  font-size: 1.45em;
+  letter-spacing: -0.02em;
+}
+
+.siege-line strong {
+  flex: none;
+  text-align: center;
+  color: var(--gold);
+  letter-spacing: 0.12em;
+}
+
+.siege-count {
+  text-align: right;
+}
+.siege-count:not([data-waiting='true']) b {
+  color: #ff997c;
+}
+.siege-count[data-waiting='true'] b {
+  color: var(--mint);
+}
+
+.siege-core {
+  --health: var(--mint);
+  position: relative;
+  height: 0.5em;
+  margin: 0.6em 0.1em 0.5em;
+  background: #d6eefb40;
+  transform: skewX(-22deg);
+  mask-image: repeating-linear-gradient(
+    to right,
+    black 0 calc(2.5% - 2px),
+    transparent calc(2.5% - 2px) 2.5%
+  );
+}
+
+.siege-core span {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  background: var(--health);
+  transition: transform 0.2s;
+}
+
+.siege-core[data-state='damaged'] {
+  --health: var(--gold);
+}
+.siege-core[data-state='critical'] {
+  --health: #ff7664;
+}
+
+.siege-foot {
+  font-size: 0.72em;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+}
+
+.siege-foot b {
+  color: white;
+}
+.siege-foot em {
+  color: var(--mint);
+  font-style: normal;
+}
+
+.siege-map {
+  position: absolute;
+  top: max(clamp(16px, 3vh, 42px), env(safe-area-inset-top));
+  left: max(var(--edge), env(safe-area-inset-left));
+  width: 9em;
+  background: #07111d7a;
+  border: 1px solid #e1f4ff3d;
+}
+
+.siege-road {
+  fill: none;
+  stroke: #cfe4ff2e;
+  stroke-width: 6;
+}
+
+.siege-part {
+  fill: #cfdbdf;
+}
+.siege-part[data-core='true'] {
+  fill: var(--mint);
+}
+.siege-part[data-state='weak'] {
+  fill: var(--gold);
+}
+.siege-part[data-state='down'] {
+  fill: #ff76644d;
+}
+
+.siege-blip {
+  fill: #ff7a5c;
+  stroke: #1a0905;
+  stroke-width: 1;
+}
+.siege-blip[data-kind='artillery'] {
+  fill: var(--gold);
+}
+.siege-blip[data-far='true'] {
+  opacity: 0.55;
+}
+.siege-blip[data-kind='self'] {
+  fill: white;
+  stroke: #04131a;
+  stroke-width: 1.6;
+}
+.siege-blip[data-kind='ally'] {
+  fill: var(--mint);
+}
+.siege-blip[data-kind='shell'] {
+  fill: #ff4a2a33;
+  stroke: #ff6a48;
+  stroke-width: 1.8;
+}
+
+.siege-notice {
+  position: absolute;
+  top: calc(max(clamp(16px, 3vh, 42px), env(safe-area-inset-top)) + 6em);
+  left: 50%;
+  display: grid;
+  gap: 0.7em;
+  width: max-content;
+  max-width: min(34em, calc(100vw - 3em));
+  padding: 0.9em 1.4em;
+  transform: translateX(-50%);
+  text-align: center;
+  background: linear-gradient(90deg, transparent, #07111dc7 18% 82%, transparent);
+  --tone: var(--gold);
+  animation: siege-notice 5.2s ease-out both;
+}
+
+.siege-notice strong {
+  color: var(--tone);
+  font-size: 1.15em;
+  letter-spacing: 0.14em;
+}
+
+.siege-notice span {
+  color: #eef6f8;
+  font-size: 0.82em;
+  line-height: 1.5;
+  letter-spacing: 0.03em;
+  text-transform: none;
+}
+
+.siege-notice[data-tone='info'],
+.siege-notice[data-tone='success'] {
+  --tone: var(--mint);
+}
+.siege-notice[data-tone='danger'] {
+  --tone: #ff8a6b;
+}
+
+@keyframes siege-notice {
+  0% {
+    opacity: 0;
+    translate: 0 -0.6em;
+  }
+  5%,
+  90% {
+    opacity: 1;
+    translate: 0 0;
+  }
+  100% {
+    opacity: 0;
+    translate: 0 0;
+  }
+}
+
+.siege-shelling {
+  position: absolute;
+  top: calc(50% + 5.4em);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.5em 0.9em;
+  color: #1a0703;
+  background: #ff7b57;
+  font-size: 0.86em;
+  font-weight: 700;
+  white-space: nowrap;
+  animation: siege-alarm 0.42s steps(2, jump-none) infinite alternate;
+}
+
+@keyframes siege-alarm {
+  to {
+    background: #ffc166;
+  }
+}
+
+@media (max-width: 760px) {
+  .siege-status {
+    left: max(var(--edge), env(safe-area-inset-left));
+    width: calc(100vw - 2 * var(--edge) - 5em);
+    min-width: 0;
+    transform: none;
+  }
+  .siege-map {
+    top: calc(max(clamp(16px, 3vh, 42px), env(safe-area-inset-top)) + 5em);
+    width: 7em;
+  }
+  .siege-notice {
+    top: calc(max(clamp(16px, 3vh, 42px), env(safe-area-inset-top)) + 17em);
+  }
+}
+
+/* The cockpit has its own radar where the map would be. */
+[data-camera='cockpit'] .siege-map {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .siege-notice,
+  .siege-shelling {
+    animation: none;
+  }
+}

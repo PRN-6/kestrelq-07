@@ -74,7 +74,14 @@ export class StateTrack {
   /** Past the newest update: keep going briefly, then come to rest. */
   private coast(state: MechState, aheadMs: number, now: number): MechState {
     if (now - this.lastHeard > STALE_MS)
-      return { ...state, ...STILL, jumpPhase: 'none', grounded: true, boosting: false };
+      return {
+        ...state,
+        ...STILL,
+        jumpPhase: 'none',
+        grounded: true,
+        boosting: false,
+        minigun: { ...state.minigun, spin: 0, firing: false },
+      };
     const seconds = clamp(aheadMs, 0, 120) / 1000;
     const [x, y, z] = state.position;
     return {
@@ -92,6 +99,7 @@ const STILL = {
   verticalSpeed: 0,
   forwardAccel: 0,
   turnAccel: 0,
+  skid: 0,
 } as const;
 
 const DEGREES = Math.PI / 180;
@@ -113,9 +121,16 @@ function blend(a: MechState, b: MechState, t: number): MechState {
     terrainRoll: mix(a.terrainRoll, b.terrainRoll, t),
     forwardAccel: mix(a.forwardAccel, b.forwardAccel, t),
     turnAccel: mix(a.turnAccel, b.turnAccel, t),
+    skid: mix(a.skid, b.skid, t),
     suspension: mix(a.suspension, b.suspension, t),
     traverse: mixAngle(a.traverse * DEGREES, b.traverse * DEGREES, t) / DEGREES,
     elevation: mix(a.elevation, b.elevation, t),
+    minigun: {
+      traverse: mix(a.minigun.traverse, b.minigun.traverse, t),
+      elevation: mix(a.minigun.elevation, b.minigun.elevation, t),
+      spin: mix(a.minigun.spin, b.minigun.spin, t),
+      firing: near.minigun.firing,
+    },
     cables: [
       a.cables[0].state !== 'ready' && b.cables[0].state !== 'ready'
         ? {

@@ -1,7 +1,7 @@
 # Project 86 — Phase 02 & Enemy Mech Integration Status Report
 
 **Phase:** `02 — High-Fidelity Quadrupedal Mech, Locomotion Physics & Legion Enemy Machines`  
-**Status:** Player Quadrupeds + All 7 Legion Enemy Machines Integrated & Unit/Physics Tested (Live Browser Check Blocked on Host Chrome Remote Debugging)
+**Status:** Player Quadrupeds + All 7 Legion Enemy Machines Integrated & Unit/Physics Tested
 
 ## Completed Systems
 
@@ -36,24 +36,32 @@
   - `CombatReadout.tsx` shows hit feedback, the target's integrity, the hostile count, incoming attack warnings and the player's hull and spawn shield.
   - `LegionAwareness.ts` handles proximity, forward sight, cover and last-known positions. `EnemyAttacks.ts` advances incoming pulses, checks collisions and manages player damage and respawning.
   - Start positions and patrol routes live in `LegionDeployment.ts`; trees keep clear of them.
+- **Siege mode (`src/game/siege/`):**
+  - Six waves against Strongpoint Vesper with a destructible fortress, tower guns, a repair pad, a live map and a debrief screen. Works solo and in co-op, where the host runs the Legion.
+  - `LegionCommand.ts` gives each machine a role: scouts spot for the artillery, squads flank, damaged machines take cover, Skorpions fire salvos and relocate, mines run at walls.
+  - `LegionBarrage.ts` handles long-range shells with a warning ring. `FieldBattery.ts` brings the same artillery to free roam.
+- **Weapons, effects and sound:**
+  - 57 mm cannon and a nose-mounted minigun that overheats (`Minigun.ts`, `MinigunRig.ts`).
+  - Shock domes and vapour rings (`ShockFronts.ts`), thrown earth and casings (`Ejecta.ts`), scorch marks and gun smoke (`MechEffects.ts`) for both sides.
+  - 44 synthesized clips from `assets-source/audio/build.mjs`, played with distance, direction and the delay of sound.
 - **Vesper Crossing Terrain (`SandboxTerrain.ts`, `GroundSurface.ts`, `Valley.ts`, `Grass.ts`):**
   - Tiled valley terrain (1,152 m × 1,152 m) with matching physics heightfields, deformable wet tread marks, mud spray, procedural grass and ridgelines.
+  - Free roam starts in `Godown.ts`, a furnished freight hall beside the south road with two doors that open by themselves. In co-op each pilot has a berth of their own.
   - Two road loops connect the extended town roads, with wooded slopes, freight sidings and four outlying mills.
 
 ## Verification Status (Observed)
 
-- `npm run format:check` — Passed except `docs/roadside/README.md` and the gait files still being edited (`PlayerMechProxy.ts`, `QuadrupedLocomotionSystem.ts`, `gaitProbe.test.ts`).
-- `npm run typecheck` (`tsc -b --noEmit`) — Passed (0 errors).
-- `npm run lint` (`eslint .`) — 1 error, in `gaitProbe.test.ts` (gait work in progress).
-- `npm run test` (`vitest run`) — Passed (**23 test files, 144 tests passed**), including:
-  - `M1A4.test.ts` (33 tests) & `Kestrel.test.ts` (34 tests): Verified GLB contracts, pose ground contact, joint sweeps, coaxial pistons, and `AssetManager` cleanup.
-  - `Legion.test.ts` (19 tests): Verified all 7 Legion GLB hierarchies, symmetric gait groups, neutral ground contact (`< 0.03m`), coaxial piston alignment, turret clamps, multi-leg walking IK (`ameise`, `mine`, `lowe`, `skorpion`), and `EnemyUnit` patrol + turret tracking + disposal.
-  - `LegionCombat.test.ts` (10 tests): Damage, collapse in place, resting on the ground, wreck smoke, and reset.
-  - `QuadrupedLocomotion.test.ts` (3 tests), `Footprints.test.ts` (4 tests), `Valley.test.ts` (1 test), `GameEngineLifecycle.test.ts` (1 test), `PhysicsWorld.test.ts` (2 tests), and core unit suites (15 tests).
-- `npm run build` (`tsc -b && vite build`) — Passed (production bundle built in `dist/`).
-- **Live Browser Verification (Chrome DevTools):** **Blocked** unless Chrome remote debugging is active on the host (`C:\Users\prins\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`).
+Checked on 2026-12-15:
+
+- `npm run typecheck` and `npm run lint`: no errors.
+- `npm run test`: 36 test files, 195 tests passed. Several suites load every enemy model, so close a running battle first; one run timed out while the game was open.
+- `npm run build`: passed.
+- `npm run format:check`: 4 files still need formatting (`assets-source/enemies/forge/kit.mjs`, `crater-preview.local.html`, `docs/roadside/README.md`, `src/utils/math.ts`).
+- Siege tests (`Siege.test.ts`, `CoopEngine.test.ts`): paths, breaches, artillery, all six waves, and one siege shared by two connected players from the first wave to the debrief and restart.
+- In the browser at 1440 × 810 on `High`: 37–51 FPS during wave 5, about 43 FPS in and around the godown and about 27 FPS in the town in free roam, on an Intel Arc 130V.
 
 ## Known Limitations & Next Phase Starting Point
 
-- Legion units do not fire back, the player cannot take damage, and campaign mission progression is not implemented.
-- Live Chrome WebGL visual inspection requires launching/enabling Chrome remote debugging on the host before invoking `chrome_devtools` browser checks.
+- There is one siege map with six fixed waves. Campaign progression is not implemented.
+- Siege difficulty was balanced with simulated battles, not yet with human players.
+- Enemy howitzers do not raise their barrels to the full launch angle of their shells.

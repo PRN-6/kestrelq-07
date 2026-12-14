@@ -4,7 +4,9 @@ import { Scenery, weathered } from './Scenery';
 import type { SandboxTerrain } from '../terrain/SandboxTerrain';
 import { vegetation } from './Vegetation';
 import { buildRailDistrict } from './RailDistrict';
+import { Godown } from './Godown';
 import { addSmoke } from './Atmosphere';
+import { Fortress } from '@/game/siege/Fortress';
 import { heightAt } from '../terrain/Valley';
 import * as THREE from 'three';
 import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
@@ -63,6 +65,8 @@ function crateGeometry(size: number, heavy: boolean) {
 
 export class SandboxEnvironment {
   readonly group = new THREE.Group();
+  readonly fortress: Fortress;
+  readonly godown: Godown;
   private readonly scenery: Scenery;
   private readonly time: { value: number };
   private readonly dynamicProps: DynamicPropEntry[] = [];
@@ -74,8 +78,10 @@ export class SandboxEnvironment {
     this.physicsWorld = physicsWorld;
     this.group.name = 'SandboxEnvironment';
 
-    this.scenery = new Scenery(physicsWorld);
+    this.scenery = new Scenery(physicsWorld, terrain?.weather, terrain?.cover);
     buildRailDistrict(this.scenery);
+    this.fortress = new Fortress(this.group, physicsWorld, this.scenery);
+    this.godown = new Godown(this.group, physicsWorld, this.scenery);
     this.time = vegetation(this.scenery, terrain);
     terrain?.attachRoadsideEcosystem((x, z, r) => this.scenery.clear(x, z, r));
     addSmoke(this.scenery, this.time);
@@ -88,6 +94,7 @@ export class SandboxEnvironment {
 
   fixedUpdate(): void {
     this.time.value += ENGINE_CONFIG.fixedTimeStepSeconds;
+    this.godown.fixedUpdate(ENGINE_CONFIG.fixedTimeStepSeconds);
     for (const prop of this.dynamicProps) {
       const pos = prop.body.rigidBody.translation();
       const rot = prop.body.rigidBody.rotation();
@@ -98,7 +105,9 @@ export class SandboxEnvironment {
     }
   }
 
-  update(interpolationAlpha: number): void {
+  update(interpolationAlpha: number, observer: THREE.Vector3): void {
+    this.scenery.updateLamps(observer);
+    this.godown.update(interpolationAlpha);
     for (const prop of this.dynamicProps) {
       prop.mesh.position.lerpVectors(prop.prevPos, prop.currPos, interpolationAlpha);
       prop.mesh.quaternion.slerpQuaternions(prop.prevQuat, prop.currQuat, interpolationAlpha);
@@ -121,7 +130,7 @@ export class SandboxEnvironment {
   }
 
   private buildDynamicPhysicsProps(): void {
-    const casing = weathered(this.scenery.field, 0.35, 0.6, 'metal');
+    const casing = weathered(this.scenery.field, 0.35, 0.6, 'metal', this.scenery.weather);
     casing.vertexColors = true;
     const upright = new THREE.Matrix4();
 
@@ -174,6 +183,8 @@ export class SandboxEnvironment {
   }
 
   dispose(): void {
+    this.godown.dispose();
+    this.fortress.dispose();
     this.scenery.dispose();
     for (const prop of this.dynamicProps) {
       this.physicsWorld.removeRigidBody(prop.body.rigidBody);

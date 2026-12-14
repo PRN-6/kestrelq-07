@@ -5,12 +5,14 @@ const VERTEX = /* glsl */ `
   attribute vec4 aBirth;  // origin xyz, birth time
   attribute vec4 aMotion; // velocity xyz, lifetime
   attribute vec4 aLook;   // size, angle, heat, opacity
+  attribute vec4 aKick;   // sudden shove in metres, tone (0 soot, 1 pale dust)
   uniform float uClock;
   uniform vec3 uWind;
   varying vec2 vSt;
   varying vec4 vInfo; // life 0…1, seed, heat, opacity
   varying float vAbove;
   varying float vAge;
+  varying float vTone;
   #include <fog_pars_vertex>
   void main() {
     float age = uClock - aBirth.w;
@@ -22,6 +24,8 @@ const VERTEX = /* glsl */ `
     // Hot gas leaves fast, slows down, then the valley wind takes it.
     float travel = (1.0 - exp(-age * 0.2)) / 0.2;
     vec3 centre = aBirth.xyz + aMotion.xyz * travel + uWind * age * age * 0.032;
+    centre += aKick.xyz * (1.0 - exp(-age * 5.2));
+    vTone = aKick.w;
     centre.x += sin(age * 0.9 + aLook.y * 3.0) * 0.13 * age * 0.4;
     vec4 mvPosition = viewMatrix * vec4(centre, 1.0);
     float size = aLook.x * (0.36 + 1.25 * sqrt(life) + life * 1.7);
@@ -49,6 +53,7 @@ const FRAGMENT = /* glsl */ `
   varying vec4 vInfo;
   varying float vAbove;
   varying float vAge;
+  varying float vTone;
   #include <common>
   #include <fog_pars_fragment>
   void main() {
@@ -77,7 +82,12 @@ const FRAGMENT = /* glsl */ `
     // Sunlight bleeding through thin smoke when it stands between sun and eye.
     float through = pow(saturate(-uSunView.z), 3.0) * (1.0 - density) * 0.6;
     vec3 soot = mix(vec3(0.021, 0.019, 0.018), vec3(0.15, 0.135, 0.122), smoothstep(0.0, 0.85, life));
+    soot = mix(soot, vec3(0.41, 0.37, 0.32), vTone);
     vec3 color = soot * (0.5 + 0.62 * small) + (uSunColor * (lit * lit * 0.24 + through)) * (soot + 0.035);
+    // Sky light on drifting dust follows the horizon. Flames keep their own radiance.
+    #ifdef USE_FOG
+      color *= clamp(fogColor * vec3(1.86,1.52,1.38),vec3(.09),vec3(1.));
+    #endif
 
     vec3 glow = vec3(0.0);
     if (vInfo.z > 0.9) {
@@ -114,6 +124,12 @@ interface Puff {
   /** Above 0.9 the puff is drawn as a flame, below it is glowing smoke. */
   readonly heat: number;
   readonly opacity: number;
+  /** Metres the blast throws this puff before drag stops it. */
+  readonly kick?: THREE.Vector3Like;
+  /** 0 is oily soot, 1 is pale dust or propellant smoke. */
+  readonly tone?: number;
+  /** Seconds before the puff appears. */
+  readonly delay?: number;
 }
 
 /**
@@ -126,10 +142,12 @@ export class WreckSmoke {
   private readonly birth: THREE.InstancedBufferAttribute;
   private readonly motion: THREE.InstancedBufferAttribute;
   private readonly look: THREE.InstancedBufferAttribute;
+  private readonly kick: THREE.InstancedBufferAttribute;
   private readonly field = fieldMap();
   private readonly capacity: number;
   private next = 0;
   private clock = 0;
+  private until = 0;
   private seed = 4171;
 
   constructor(parent: THREE.Object3D, sunDirection: THREE.Vector3, capacity = 720) {
@@ -148,6 +166,7 @@ export class WreckSmoke {
     this.birth = attribute('aBirth');
     this.motion = attribute('aMotion');
     this.look = attribute('aLook');
+    this.kick = attribute('aKick');
 
     const sun = sunDirection.clone().normalize();
     const sunView = new THREE.Vector3();
@@ -195,7 +214,15 @@ export class WreckSmoke {
     this.next = (i + 1) % this.capacity;
     const a = this.rand() * Math.PI * 2,
       d = Math.sqrt(this.rand()) * puff.spread;
-    this.birth.setXYZW(i, puff.x + Math.cos(a) * d, puff.y, puff.z + Math.sin(a) * d, this.clock);
+    this.birth.setXYZW(
+      i,
+      puff.x + Math.cos(a) * d,
+      puff.y,
+      puff.z + Math.sin(a) * d,
+      this.clock + (puff.delay ?? 0),
+    );
+    const { x = 0, y = 0, z = 0 } = puff.kick ?? {};
+    this.kick.setXYZW(i, x, y, z, puff.tone ?? 0);
     this.motion.setXYZW(
       i,
       Math.cos(a) * puff.spread * 0.35,
@@ -210,11 +237,12 @@ export class WreckSmoke {
       puff.heat,
       puff.opacity,
     );
-    for (const data of [this.birth, this.motion, this.look]) {
+    for (const data of [this.birth, this.motion, this.look, this.kick]) {
       data.addUpdateRange(i * 4, 4);
       data.needsUpdate = true;
     }
     this.mesh.geometry.instanceCount = Math.max(i + 1, this.mesh.geometry.instanceCount);
+    this.until = Math.max(this.until, this.clock + (puff.delay ?? 0) + puff.life);
     this.mesh.visible = true;
   }
 
@@ -240,11 +268,13 @@ export class WreckSmoke {
     if (!this.mesh.visible) return;
     this.clock += dt;
     this.mesh.material.uniforms.uClock!.value = this.clock;
+    if (this.clock > this.until) this.reset();
   }
 
   reset(): void {
     this.next = 0;
     this.clock = 0;
+    this.until = 0;
     this.mesh.material.uniforms.uClock!.value = 0;
     this.mesh.geometry.instanceCount = 0;
     this.mesh.visible = false;

@@ -7,6 +7,7 @@ import { TacticalPanel } from '@/ui/components/TacticalPanel';
 import { DebugOverlay } from '@/ui/hud/DebugOverlay';
 import { SandboxHud } from '@/ui/hud/SandboxHud';
 import { LoadingScreen } from '@/ui/loading/LoadingScreen';
+import { DebriefScreen } from '@/ui/menus/DebriefScreen';
 import { KestrelBay } from '@/ui/menus/KestrelBay';
 import { PauseMenu } from '@/ui/menus/PauseMenu';
 import { SettingsPanel } from '@/ui/menus/SettingsPanel';
@@ -50,6 +51,7 @@ function GameOverlayRouter({ onRebootEngine }: { onRebootEngine: () => void }) {
       {phase === 'menu' && <KestrelBay />}
       {phase === 'playing' && <SandboxHud />}
       {phase === 'paused' && <PauseMenu />}
+      {phase === 'debrief' && <DebriefScreen />}
       {phase === 'settings' && <SettingsPanel />}
       {(phase === 'playing' || phase === 'paused') && <DebugOverlay />}
     </>

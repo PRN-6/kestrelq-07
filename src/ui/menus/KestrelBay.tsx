@@ -35,6 +35,9 @@ const paths = {
   down: 'm6 9 6 6 6-6',
   pause: 'M8 5v14m8-14v14',
   pulse: 'M1 12h6l3-8 4 16 3-8h6',
+  swap: 'M4 8h16l-3.5-3.5M20 16H4l3.5 3.5',
+  squad:
+    'M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 20v-2a4 4 0 0 0-3-3.87M16 2.13a4 4 0 0 1 0 7.75',
 };
 function Icon({ name }: { name: keyof typeof paths }) {
   return (
@@ -229,48 +232,49 @@ export function KestrelBay() {
           PROJECT <em>86</em>
         </div>
         <span className="k-division">MECH INSPECTION</span>
-        <div className="k-roster">
-          <button
-            type="button"
-            aria-pressed={subject === 'player'}
-            onClick={() => selectSubject('player')}
-          >
-            {isKestrel ? 'Q-07' : 'M1A4'}
-          </button>
-          {LEGION_UNIT_IDS.map((id: LegionUnitId) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={subject === id}
-              onClick={() => selectSubject(id)}
-            >
-              {LEGION_CATALOG[id].code} {LEGION_CATALOG[id].name.split(' ')[0]}
-            </button>
-          ))}
-        </div>
         <div className="k-grow" />
-        {!isKestrel ? (
-          <a className="k-unit" href={mechSwitchHref('q07')}>
-            Q-07 Kestrel <Icon name="launch" />
-          </a>
-        ) : (
-          <a className="k-unit" href={mechSwitchHref('m1a4')}>
-            M1A4 Juggernaut <Icon name="launch" />
-          </a>
-        )}
         <span className="k-online">
           <i /> SYSTEM ONLINE
         </span>
+        {!isKestrel ? (
+          <a
+            className="k-unit"
+            href={mechSwitchHref('q07')}
+            title="Switch playable mech to Q-07 Kestrel"
+          >
+            <Icon name="swap" />
+            <span>
+              <span className="k-unit-prefix">Switch: </span>Q-07
+              <span className="k-wide"> Kestrel</span>
+            </span>
+          </a>
+        ) : (
+          <a
+            className="k-unit"
+            href={mechSwitchHref('m1a4')}
+            title="Switch playable mech to M1A4 Juggernaut"
+          >
+            <Icon name="swap" />
+            <span>
+              <span className="k-unit-prefix">Switch: </span>M1A4
+              <span className="k-wide"> Juggernaut</span>
+            </span>
+          </a>
+        )}
         <button
           type="button"
           className={`k-coop ${room.active ? 'is-linked' : ''}`}
           onClick={() => setCoopPanelOpen(true)}
         >
-          {room.active
-            ? `Room ${room.code} (${room.players.length}/${MAX_PLAYERS})`
-            : 'Squad Co-op'}
+          <Icon name="squad" />
+          <span>
+            {room.active
+              ? `Room ${room.code} (${room.players.length}/${MAX_PLAYERS})`
+              : 'Squad co-op'}
+          </span>
         </button>
         <button
+          type="button"
           className="k-settings"
           title="System settings"
           aria-label="System settings"
@@ -278,66 +282,123 @@ export function KestrelBay() {
         >
           <Icon name="settings" />
         </button>
-        <button
-          className="k-launch"
-          onClick={() => {
-            if (!room.active) engine?.enterSandbox();
-            else if (room.isHost) engine?.deployRoom();
-            else setCoopPanelOpen(true);
-          }}
-        >
-          {room.active ? (room.isHost ? 'Deploy squad' : 'Squad linked') : 'Enter sandbox'}{' '}
-          <Icon name="launch" />
-        </button>
+        <span className="k-sep" aria-hidden="true" />
+        {room.active && !room.isHost ? (
+          <button type="button" className="k-launch" onClick={() => setCoopPanelOpen(true)}>
+            Squad linked <Icon name="launch" />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="k-deploy"
+              title="The whole valley, at your own pace"
+              onClick={() => engine?.enterSandbox()}
+            >
+              Free roam
+            </button>
+            <button
+              type="button"
+              className="k-launch"
+              title="Hold Strongpoint Vesper against six waves of the Legion"
+              onClick={() => engine?.startSiege()}
+            >
+              <span>
+                Defend <span className="k-wide">{room.active ? 'with squad' : 'the fortress'}</span>
+              </span>
+              <Icon name="launch" />
+            </button>
+          </>
+        )}
       </header>
       <section className="k-view">
-        <div className="k-identity">
-          <div>
-            <i />{' '}
-            {legionSpec
-              ? `LEGION ${legionSpec.code} // ${legionSpec.role.toUpperCase()} (${legionSpec.legCount} LEGS)`
-              : `${isKestrel ? 'Q-07' : 'M1A4'} / QUADRUPED`}
+        <div className="k-roster-bar">
+          <span className="k-roster-label">Inspect</span>
+          <div className="k-roster" role="group" aria-label="Inspection subject">
+            <button
+              type="button"
+              aria-pressed={subject === 'player'}
+              onClick={() => selectSubject('player')}
+            >
+              {isKestrel ? 'Q-07' : 'M1A4'}
+              <span className="k-wide"> {isKestrel ? 'KESTREL' : 'JUGGERNAUT'}</span>
+            </button>
+            <span className="k-roster-sep" aria-hidden="true" />
+            {LEGION_UNIT_IDS.map((id: LegionUnitId) => {
+              const spec = LEGION_CATALOG[id];
+              const shortName = id === 'mine' ? 'MINE' : spec.name;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={`${spec.code} ${spec.name} — ${spec.role}`}
+                  aria-pressed={subject === id}
+                  onClick={() => selectSubject(id)}
+                >
+                  {spec.code} {shortName}
+                </button>
+              );
+            })}
           </div>
-          <h1>{legionSpec ? legionSpec.name : isKestrel ? 'KESTREL' : 'JUGGERNAUT'}</h1>
         </div>
-        <div className="k-focus" ref={viewport} />
-        <div className="k-cameras">
-          <div className="k-seg">
-            {VIEWS.map((v) => (
-              <button key={v} aria-pressed={view === v && !auto} onClick={() => snap(v)}>
-                {v}
-              </button>
-            ))}
+        <div className="k-stage">
+          <div className="k-identity">
+            <div>
+              <i />{' '}
+              {legionSpec
+                ? `LEGION ${legionSpec.code} // ${legionSpec.role.toUpperCase()} (${legionSpec.legCount} LEGS)`
+                : `${isKestrel ? 'Q-07' : 'M1A4'} / QUADRUPED`}
+            </div>
+            <h1>{legionSpec ? legionSpec.name : isKestrel ? 'KESTREL' : 'JUGGERNAUT'}</h1>
           </div>
-          <button
-            title="Auto orbit"
-            aria-label="Auto orbit"
-            aria-pressed={auto}
-            onClick={() => {
-              setAuto(!auto);
-              setView(null);
-            }}
-          >
-            <Icon name={auto ? 'pause' : 'orbit'} />
-          </button>
-          <button
-            title="Recenter camera"
-            aria-label="Recenter camera"
-            onClick={() => snap('Perspective')}
-          >
-            <Icon name="view" />
-          </button>
+          <div className="k-focus" ref={viewport} />
+          <div className="k-cameras">
+            <div className="k-seg">
+              {VIEWS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={view === v && !auto}
+                  onClick={() => snap(v)}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              title="Auto orbit"
+              aria-label="Auto orbit"
+              aria-pressed={auto}
+              onClick={() => {
+                setAuto(!auto);
+                setView(null);
+              }}
+            >
+              <Icon name={auto ? 'pause' : 'orbit'} />
+            </button>
+            <button
+              type="button"
+              title="Recenter camera"
+              aria-label="Recenter camera"
+              onClick={() => snap('Perspective')}
+            >
+              <Icon name="view" />
+            </button>
+          </div>
+          <footer>
+            <Counters
+              triangles={triCount}
+              textureBytes={
+                subject === 'player' ? (stage?.models.levels[lod]?.textureBytes ?? 0) : 0
+              }
+            />
+            <div className="k-hints">
+              <Icon name="mouse" />
+              Drag to orbit <i /> Scroll to zoom
+            </div>
+          </footer>
         </div>
-        <footer>
-          <Counters
-            triangles={triCount}
-            textureBytes={subject === 'player' ? (stage?.models.levels[lod]?.textureBytes ?? 0) : 0}
-          />
-          <div className="k-hints">
-            <Icon name="mouse" />
-            Drag to orbit <i /> Scroll to zoom
-          </div>
-        </footer>
       </section>
       <aside>
         <div className="k-panel-title">

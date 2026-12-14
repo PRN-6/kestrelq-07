@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { AudioManager } from '@/game/audio/AudioManager';
-import { MECH_SOUND_IDS } from '@/game/audio/MechAudioSynthesizer';
+import { BattleAudio } from '@/game/audio/BattleAudio';
 import { MechMovementAudio } from '@/game/audio/MechMovementAudio';
 import { CameraController } from '@/game/camera/CameraController';
 import {
@@ -113,6 +113,7 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
     const audioManager = new AudioManager();
     const playSpy = vi.spyOn(audioManager, 'play');
     const movementAudio = new MechMovementAudio(audioManager);
+    const battleAudio = new BattleAudio(audioManager);
 
     const scene = new THREE.Scene();
     const artillery = new ArtillerySystem(scene, physics);
@@ -121,7 +122,7 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
       const p = player.getPositionSnapshot();
       const d = Math.hypot(point.x - p.x, point.y - p.y, point.z - p.z);
       impactDistances.push(d);
-      movementAudio.playShellImpact(d);
+      battleAudio.blast(point);
     };
 
     const player = new PlayerMechProxy(
@@ -163,7 +164,7 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
 
     expect(artillery.totalShotsFired).toBe(1);
     expect(movementAudio.stats.cannonShotsPlayed).toBe(1);
-    expect(playSpy).toHaveBeenCalledWith(MECH_SOUND_IDS.CANNON_FIRE, expect.any(Object));
+    expect(playSpy).toHaveBeenCalledWith('cannon-a', expect.any(Object));
 
     // Verify barrel recoiled back along local +Z, chassis rocked back, and Rapier body kicked back (+Z)
     const recoilNode = player.rig.barrelElevationPivot.getObjectByName('Weapon_Recoil')!;
@@ -180,13 +181,14 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
       physics.step(dt);
       player.update(dt, 1);
       artillery.update(dt, 1);
+      battleAudio.update(dt);
       input.endFrame();
     }
 
     expect(impactDistances.length).toBeGreaterThanOrEqual(1);
-    expect(movementAudio.stats.shellImpactsPlayed).toBeGreaterThanOrEqual(1);
-    expect(playSpy).toHaveBeenCalledWith(MECH_SOUND_IDS.CANNON_RELOAD, expect.any(Object));
-    expect(playSpy).toHaveBeenCalledWith(MECH_SOUND_IDS.SHELL_IMPACT, expect.any(Object));
+    expect(battleAudio.stats.blasts).toBeGreaterThanOrEqual(1);
+    expect(playSpy).toHaveBeenCalledWith('cannon-reload', expect.any(Object));
+    expect(playSpy).toHaveBeenCalledWith('blast-a', expect.any(Object));
     // Barrel should have recovered smoothly toward 0
     expect(recoilNode.position.z).toBeLessThan(0.04);
 

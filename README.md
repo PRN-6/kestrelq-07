@@ -2,7 +2,7 @@
 
 A browser-based 3D third-person mech combat game foundation built with native **Three.js**, **Rapier3D**, **React**, **TypeScript (strict mode)**, **Zustand**, **GSAP**, **Howler.js**, and **Tailwind CSS**, inspired by the mechanical warfare and quadrupedal combat machines of _86: Eighty-Six_.
 
-> The engineering sandbox includes procedural walking and running, dual grapples, enemy patrols, detection, two-way combat, and 2–4 player WebRTC co-op via room codes. Open **Enter sandbox** for solo play or **Squad Co-op** from the mech inspector to host/join a room.
+> Press **Defend the fortress** to hold Strongpoint Vesper against six waves of the Legion, or **Free roam** to explore the valley and hunt its garrison. Both work alone or with 2–4 players over WebRTC: open **Squad Co-op** to host or join a room.
 
 ## Co-op Multiplayer & Vercel Deployment
 
@@ -44,13 +44,29 @@ npm install
 
 ## Explore Vesper Crossing
 
+Free roam begins inside **Godown 07**, a large freight hall beside the south road. Its doors roll open by themselves after a moment. Walk out, turn right onto the road and head north past the fortress into the town. You return here when your mech is destroyed. The hall is built in `src/game/world/environments/Godown.ts`.
+
 The valley spans 1,152 m on each side. Follow either road out of the original rail district to reach the inner loop and then the outer loop. Look for water towers, silos and ruined blocks along the roads. Beyond the outer loop, a pair of tall chimneys marks a mill in each corner.
+
+## Defend the fortress
+
+The Legion attacks Strongpoint Vesper in six waves: Reconnaissance, Vanguard, Armour and guns, Hunters, Bombardment and Spearhead. You lose when the **command bunker** falls, and win when the last wave is destroyed. More pilots bring more enemies.
+
+- **The fortress:** walls, gate pylons and towers take damage and collapse. The Legion walks through any gap. Guns on the two northern towers help you until their tower falls. Between waves, engineers give every part back 30% of its strength.
+- **Repairs:** stand on the round pad beside the bunker to mend your hull.
+- **Artillery:** Skorpions shell you and the walls from far behind the front. A red ring marks where a shell will land and closes as it falls. Walk out of it. After a few salvos the guns move, so hunt them down or kill the scouts that spot for them.
+- **Tactics:** scouts share what they see, some squads circle to the side walls, damaged machines look for cover, and machines under your gun step aside. Only a few duel you at once; the rest go for the bunker. Later waves react faster and aim better.
+- **Map:** the panel at the top left shows the fortress, its damage, enemies (triangles are artillery) and shells in the air.
+
+In free roam, a patrol that keeps you in sight for a few seconds calls in the same artillery.
+
+The mode lives in `src/game/siege/`. Waves are in `SiegePlan.ts`, the layout and strength of the fortress in `FortressPlan.ts`, and the tactics in `LegionCommand.ts`.
 
 ## Enemy awareness
 
 Enemies notice the mech within 15 m in any direction. Beyond that, they scan a 120° forward arc, with sight ranges from 38 to 115 m depending on the unit. Cover blocks their attacks. Once you leave close range and break sight, they watch your last known position for three seconds before resuming patrol.
 
-Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core turns red as it charges. Move sideways, grapple away or duck behind cover to dodge a pulse. At zero hull you return to spawn after three seconds, with a five-second shield. Destroyed enemies stay down until you reset the sandbox.
+Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core turns red as it charges. Move sideways, grapple away or duck behind cover to dodge a pulse. At zero hull you return to your starting place after three seconds, with a five-second shield. In free roam, destroyed enemies stay down until you reset the sandbox.
 
 ## Sandbox Controls
 
@@ -61,14 +77,18 @@ Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy 
 | `Q` / `E`                                      | Fire or release the left / right grapple at the crosshair. Press both for two wires. |
 | `Space`                                        | Jump and pull toward a latched grapple or the midpoint of two anchors.               |
 | `Mouse` (Click canvas to lock cursor, or drag) | Orbit third-person camera & aim independent turret                                   |
+| `Left mouse button`                            | Fire the selected weapon. Hold it for the minigun.                                   |
+| `F`, or `1` / `2`                              | Swap weapons, or pick the 57 mm cannon / the minigun under the nose                  |
 | `Mouse Wheel`                                  | Adjust camera follow distance                                                        |
 | `V`                                            | Climb into the cockpit (first person) or back outside                                |
 | `C`                                            | Toggle Third-Person Follow Camera / Debug Orbit Camera                               |
 | `F3`                                           | Toggle System Telemetry Overlay                                                      |
+| `N`                                            | Switch between day and night                                                         |
+| `P`                                            | Switch between clear skies and rain                                                  |
 | `F4`                                           | Toggle Rapier3D Physics Collider Wireframe                                           |
 | `Escape`                                       | Pause / Resume simulation                                                            |
 
-Reserved bindings for future phases (`Left Mouse`, `Right Mouse`, `R`, `F`) are already registered in `src/game/input/KeyBindings.ts`.
+Choose **Time of day** and **Weather** independently in **System Settings** before deployment or from the pause menu. **Cycle** runs a six-minute day and night. **Dynamic** brings a shower every two and a half minutes. Pressing `N` or `P` switches that setting back to manual control. Preferences are saved locally and apply to your battlefield view, including in co-op. The inspection bay keeps its own lighting.
 
 ## Engine Architecture
 
@@ -79,12 +99,15 @@ Three.js and Rapier3D run completely outside React's render lifecycle inside `Ga
 - **Physics (`src/game/physics/`):** `PhysicsWorld`, `CollisionGroups`, and `PhysicsDebugRenderer`.
 - **Camera & Input (`src/game/camera/` & `src/game/input/`):** `CameraController` (Third-Person Follow with physics raycast collision avoidance, first-person Cockpit with a modelled cabin and live displays, Debug Orbit), `InputManager` (pointer lock, drag fallback, blur/focus reset, gamepad slot).
 - **Entities & World (`src/game/entities/`, `src/game/systems/`, `src/game/world/`):** `KestrelRig`, `LegionRig`, `LegionCatalog`, `EnemyUnit`, `PlayerMechProxy`, `ProxyMovementSystem`, `QuadrupedLocomotionSystem`, `LegionLocomotionSystem`, `SandboxTerrain` (`Valley`, `Footprints`, `Grass`), and `SandboxEnvironment`.
+- **Siege (`src/game/siege/`):** `SiegeBattle` (facade), `SiegeDirector` (waves), `LegionCommand` (tactics), `NavGrid` (paths), `LegionBarrage` (artillery), `TowerGuns` and `Fortress` (destructible parts).
+- **Audio (`src/game/audio/`):** `AudioManager` (Howler wrapper), `SoundBank` (clips and distances), `BattleAudio` (guns, blasts with the delay of sound) and `MechMovementAudio` (feet, servos, skids).
 - **UI & Stores (`src/ui/`, `src/stores/`):** Military-industrial HUD, Inspection Bay (`KestrelBay` with Player & Legion unit switcher), loading screen, main menu, pause menu, settings panel, and F3 telemetry overlay.
 
 ## Asset Pipeline
 
 - **Blender Sources:** `assets-source/mech/` (Player mechs) and `assets-source/enemies/` (earlier Legion models).
 - **Legion Units:** `node assets-source/enemies/forge/build.mjs [unit…]` generates all 7 enemy models into `public/assets/models/enemies/*.glb`. Do not run `build_legion.py` unless you want the earlier designs back.
+- **Sound Effects:** `node assets-source/audio/build.mjs` renders every clip into `public/assets/audio/*.wav`. They are original and synthesized; nothing is taken from the anime.
 - See [docs/ASSET_PIPELINE.md](docs/ASSET_PIPELINE.md) for the complete Blender-to-Three.js mechanical rigging, scale (`1 unit = 1 meter`), pivot hierarchy, material naming, KTX2/Draco/Meshopt compression, and LOD specifications.
 
 ## Performance Strategy

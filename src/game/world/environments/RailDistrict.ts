@@ -100,6 +100,7 @@ function viaduct(s: Scenery) {
       for (let j = 0; j < 24; j++)
         s.block('masonry', x + side * j, 10.05, z, 0.29, 0.24, 3.78, dark);
       if (k % 2 === 0) {
+        s.block('lamp', x, 17.84, z - 2, 0.29, 0.3, 0.29, '#ff3922');
         s.block('steel', x, 13.92, z - 2, 0.217, 7.93, 0.22, iron);
         s.block('steel', x, 17.6, z, 0.22, 0.19, 5.8, iron);
         if (k < 4) s.line([x, 17.56, z], [x + side * 48, 17.56, z], 1.48);
@@ -250,6 +251,8 @@ function ruin(s: Scenery, x: number, z: number, cols: number, floors: number, pa
   s.block('masonry', cx, base + h - 0.82, z + 5.34, 3.65, 0.75, 0.15, rust);
   s.block('masonry', cx, base + h + 0.12, z + 2.3, 3.84, 0.29, 6.35, pale);
   numberMark(s, cx, base + h - 2.76, z + 5.33, 2.01);
+  s.block('steel', cx, base + h - 1.32, z + 5.47, 1.14, 0.19, 0.46, iron);
+  s.block('lamp', cx, base + h - 1.47, z + 5.54, 0.92, 0.13, 0.23, '#ffce84');
   for (let k = 0; k < 3; k++)
     s.block(
       'beam',
@@ -302,6 +305,7 @@ function waterTower(s: Scenery, x: number, z: number) {
   s.block('drum', x, y + 17.48, z, 8.75, 1.12, 8.75, pale);
   for (let i = 0; i < 6; i++) s.block('drum', x, y + 13.35 + 1.16 * i, z, 8.93, 0.123, 8.93, iron);
   s.block('roof', x, y + 20.12, z, 9.66, 1.92, 9.66, '#4f504b');
+  s.block('lamp', x, y + 21.17, z, 0.25, 0.36, 0.25, '#ff3922');
   s.block('drum', x, y + 13.32, z, 10, 0.24, 10, iron);
   for (let j = 0; j < 24; j++) {
     const a = (j * Math.PI) / 12,
@@ -375,6 +379,10 @@ function linePoles(s: Scenery) {
     s.span([x, y - 0.6, z], top, 0.35, dark, 'bark');
     s.solid(x + lean * 3.8, y + 3.7, z, 0.344, 8.5, 0.344, 0, 0, -lean);
     s.block('steel', top[0], y + 7.56, z, 3.21, 0.18, 0.23, iron, 0, 0, -lean);
+    const armX = x + lean * 5.7;
+    s.span([armX, y + 5.7, z], [armX - 2.4, y + 6.21, z], 0.12, iron);
+    s.span([armX - 2.4, y + 6.21, z], [armX - 3.12, y + 6.21, z], 0.12, iron);
+    s.streetLamp(armX - 3.12, y + 6, z);
     for (const j of [-1, 0, 1]) {
       const end: Point = [top[0] + j * 1.282, y + 7.89 - lean * j * 1.29, z];
       s.block('beam', end[0], end[1] - 0.13, z, 0.164, 0.39, 0.164, '#473a31');
@@ -397,6 +405,8 @@ function chimney(s: Scenery, x: number, z: number, h: number) {
   for (let i = 0; i < 3; i++)
     s.block('drum', x, y + h - 2 - i * 4.6, z, 4.93, 1.67, 4.93, '#b9ab91');
   s.block('drum', x, y + h, z, 5.51, 0.79, 5.51, iron);
+  for (const sign of [-1, 1])
+    s.block('lamp', x + sign * 2, y + h + 0.54, z, 0.38, 0.39, 0.38, '#ff3922');
   for (let i = 0; i < 4; i++) s.block('drum', x, y + h - 4.1 - i * 6, z, 5.16, 0.26, 5.16, iron);
   s.block('drum', x, y - 0.6, z, 5.6, 3, 5.6, dark);
 }

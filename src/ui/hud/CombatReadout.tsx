@@ -1,11 +1,72 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GameEngine } from '@/game/core/GameEngine';
-import type { CombatSectorInfo, CombatStatusInfo, EnemyThreatLevel } from '@/types/engine';
+import { useGameStore } from '@/stores/useGameStore';
+import type {
+  CombatSectorInfo,
+  CombatStatusInfo,
+  EnemyThreatLevel,
+  GrappleState,
+} from '@/types/engine';
 
 const HIT = '#e6e4dc';
 const KILL = '#e2603a';
 
-/** Also visible from the cockpit, where the third-person status bar is hidden. */
+const grappleLabels: Record<GrappleState, string> = {
+  ready: 'Ready',
+  flying: 'Firing',
+  attached: 'Latched',
+  pulling: 'Pulling',
+  miss: 'Miss',
+};
+
+function GrappleStatus({ engine }: { engine: GameEngine }) {
+  const [left, setLeft] = useState<GrappleState>('ready');
+  const [right, setRight] = useState<GrappleState>('ready');
+  useEffect(
+    () =>
+      engine.events.on('reticle:updated', (r) => {
+        setLeft(r.grappleLeft);
+        setRight(r.grappleRight);
+      }),
+    [engine],
+  );
+
+  return (
+    <div className="hud-cables" role="group" aria-label="Grapples">
+      <span data-state={left}>
+        <kbd>Q</kbd>
+        {grappleLabels[left]}
+      </span>
+      <svg viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+        <path
+          d="M9 8H7a5 5 0 0 0 0 10h4l2-2m2 0h2a5 5 0 0 0 0-10h-4l-2 2M7 12h10"
+          transform="rotate(-42 12 12)"
+        />
+      </svg>
+      <span data-state={right}>
+        <kbd>E</kbd>
+        {grappleLabels[right]}
+      </span>
+      {(left === 'attached' || right === 'attached') && (
+        <strong className="hud-pull">Space · Pull</strong>
+      )}
+    </div>
+  );
+}
+
+function Speed() {
+  const speed = useGameStore((s) => Math.round(s.stats?.playerSpeedMps ?? 0));
+  return (
+    <span className="hud-speed">
+      <svg viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+        <path d="M4 19a10 10 0 1 1 16 0H4ZM12 14l5-6" />
+        <circle cx="12" cy="14" r="1.3" />
+      </svg>
+      <b>{speed}</b> m/s
+    </span>
+  );
+}
+
 export function DefenseReadout({ engine }: { engine: GameEngine }) {
   const [status, setStatus] = useState(() => engine.playerDefense);
   const flash = useRef<HTMLDivElement>(null);
@@ -23,9 +84,7 @@ export function DefenseReadout({ engine }: { engine: GameEngine }) {
     });
   }, [engine]);
   const { hull, alerted, charging, incoming, shieldSeconds, respawnSeconds } = status;
-  const warning = incoming ? 'INCOMING' : charging ? 'LOCKED ON' : alerted ? 'ALERT' : 'CLEAR';
-  const tint = incoming || charging ? '#ff8765' : alerted ? '#e8b04f' : '#a5bb8a';
-  const armor = hull <= 25 ? '#fa6747' : hull <= 55 ? '#e8b04f' : '#abc592';
+  const warning = incoming ? 'Incoming' : charging ? 'Locked on' : alerted ? 'Alert' : null;
   return (
     <>
       <div
@@ -33,7 +92,7 @@ export function DefenseReadout({ engine }: { engine: GameEngine }) {
         className="pointer-events-none fixed inset-0 opacity-0"
         style={{ background: 'radial-gradient(ellipse, transparent 37%, rgba(197,49,23,0.84))' }}
       />
-      {hull === 0 ? (
+      {hull === 0 && (
         <div
           role="status"
           className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-[#130908]/70 font-mono uppercase"
@@ -43,24 +102,61 @@ export function DefenseReadout({ engine }: { engine: GameEngine }) {
             Respawning in {respawnSeconds}s
           </span>
         </div>
-      ) : (
-        <div className="pointer-events-none fixed right-4 bottom-24 w-48 border border-[#454639] bg-[#0d0f0e]/90 px-3 py-2 font-mono text-[11px] tracking-wider text-[#e6e4dc] uppercase sm:bottom-16">
-          <div className="flex justify-between gap-2">
-            <strong style={{ color: tint }}>{warning}</strong>
-            {alerted > 0 && <span>{alerted} aware</span>}
-          </div>
-          <div className="mt-1.5 flex justify-between text-[10px]">
-            <span>Hull {hull}%</span>
-            {shieldSeconds > 0 && <span className="text-[#89d9e5]">Shield {shieldSeconds}s</span>}
-          </div>
-          <div className="mt-1 h-1 bg-[#393d36]">
-            <div
-              className="h-full origin-left transition-transform duration-150"
-              style={{ transform: 'scaleX(' + hull / 100 + ')', backgroundColor: armor }}
-            />
-          </div>
-        </div>
       )}
+      <section
+        className="hud-defense"
+        aria-label="Mech status"
+        data-health={hull <= 25 ? 'critical' : hull <= 55 ? 'damaged' : 'normal'}
+      >
+        <div className="hud-hull">
+          <svg viewBox="0 0 32 36" fill="none" aria-hidden="true">
+            <path
+              d="M16 2 30 7v11q0 9-14 16Q2 27 2 18V7Z"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              fill="currentColor"
+              fillOpacity=".13"
+            />
+            <path d="M13.5 10h5v5H24v5h-5.5v5h-5v-5H8v-5h5.5Z" fill="currentColor" />
+          </svg>
+          <b>{hull}</b>
+          <span>Hull</span>
+          {shieldSeconds > 0 ? (
+            <strong className="hud-shield">Shield {shieldSeconds}s</strong>
+          ) : (
+            warning &&
+            hull > 0 && (
+              <strong className="hud-warning" data-urgent={!!(incoming || charging)}>
+                <svg
+                  viewBox="0 0 20 18"
+                  stroke="currentColor"
+                  fill="none"
+                  strokeWidth="1.8"
+                  aria-hidden="true"
+                >
+                  <path d="M10 2 19 17H1ZM10 7v5m0 1.5v1.5" />
+                </svg>
+                {warning}
+              </strong>
+            )
+          )}
+        </div>
+        <div
+          className="hud-health-meter"
+          role="meter"
+          aria-label="Hull health"
+          aria-valuenow={hull}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <span className="hud-health-trail" style={{ transform: 'scaleX(' + hull / 100 + ')' }} />
+          <span className="hud-health-fill" style={{ transform: 'scaleX(' + hull / 100 + ')' }} />
+        </div>
+        <div className="hud-aux">
+          <Speed />
+          <GrappleStatus engine={engine} />
+        </div>
+      </section>
     </>
   );
 }
@@ -117,14 +213,14 @@ export function CombatReadout({ engine }: { engine: GameEngine }) {
         const marker = markerRef.current;
         if (marker) {
           marker.style.color = hit.destroyed ? KILL : HIT;
-          const size = hit.destroyed ? 1.45 : hit.direct ? 1.12 : 0.82;
+          const size = hit.destroyed ? 1.45 : hit.rapid ? 0.6 : hit.direct ? 1.12 : 0.82;
           marker.animate?.(
             [
               { opacity: 1, transform: `translate(-50%, -50%) scale(${size * 1.35})` },
               { opacity: 1, transform: `translate(-50%, -50%) scale(${size})`, offset: 0.25 },
               { opacity: 0, transform: `translate(-50%, -50%) scale(${size * 0.94})` },
             ],
-            { duration: hit.destroyed ? 780 : 420, easing: 'ease-out' },
+            { duration: hit.destroyed ? 780 : hit.rapid ? 180 : 420, easing: 'ease-out' },
           );
         }
         if (hit.destroyed && noticeRef.current) {

@@ -89,3 +89,13 @@ export const COLLISION_GROUPS = {
       CollisionLayer.ENEMY_BODY,
   ),
 } as const;
+
+/** What a shot struck, for choosing dust, concrete chips or sparks. */
+export type HitSurface = 'earth' | 'concrete' | 'steel';
+
+export function hitSurface(collider: { collisionGroups(): number }): HitSurface {
+  const membership = collider.collisionGroups() >>> 16;
+  if (membership & CollisionLayer.TERRAIN) return 'earth';
+  if (membership & CollisionLayer.ENVIRONMENT) return 'concrete';
+  return 'steel';
+}

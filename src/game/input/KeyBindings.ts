@@ -10,11 +10,15 @@ export type InputAction =
   | 'primaryFire'
   | 'aim'
   | 'reload'
-  | 'interact'
+  | 'swapWeapon'
+  | 'selectCannon'
+  | 'selectMinigun'
   | 'pause'
   | 'toggleDebug'
   | 'toggleCameraMode'
   | 'toggleCockpit'
+  | 'toggleTime'
+  | 'toggleRain'
   | 'togglePhysicsDebug';
 
 export type InputBindingMap = Record<InputAction, readonly string[]>;
@@ -31,11 +35,15 @@ export const DEFAULT_KEY_BINDINGS: InputBindingMap = {
   primaryFire: ['Mouse0'],
   aim: ['Mouse2'],
   reload: ['KeyR'],
-  interact: ['KeyF'],
+  swapWeapon: ['KeyF'],
+  selectCannon: ['Digit1'],
+  selectMinigun: ['Digit2'],
   pause: ['Escape'],
   toggleDebug: ['F3'],
   toggleCameraMode: ['KeyC'],
   toggleCockpit: ['KeyV'],
+  toggleTime: ['KeyN'],
+  toggleRain: ['KeyP'],
   togglePhysicsDebug: ['F4'],
 };
 
@@ -48,13 +56,17 @@ export const ACTION_LABELS: Record<InputAction, string> = {
   jump: 'Jump / Evasive Thrust',
   grappleLeft: 'Left grapple / Release',
   grappleRight: 'Right grapple / Release',
-  primaryFire: 'Fire Main Artillery',
+  primaryFire: 'Fire Selected Weapon',
   aim: 'Precision Sight Zoom',
   reload: 'Reload (Reserved)',
-  interact: 'Interact (Reserved)',
+  swapWeapon: 'Swap Cannon / Minigun',
+  selectCannon: 'Select Main Cannon',
+  selectMinigun: 'Select Nose Minigun',
   pause: 'Pause / Menu',
   toggleDebug: 'Telemetry Overlay',
   toggleCameraMode: 'Toggle Camera Mode',
   toggleCockpit: 'Cockpit / Third-Person View',
+  toggleTime: 'Day / Night',
+  toggleRain: 'Clear / Rain',
   togglePhysicsDebug: 'Physics Collider Wireframe',
 };

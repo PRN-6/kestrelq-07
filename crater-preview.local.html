@@ -1,0 +1,27 @@
+<!DOCTYPE html><title>Valley surface check</title>
+<body style="background:#131313;color:white"><button id="cut">Impact</button> <button id="rain">Rain</button> <button id="reset">Reset</button> <span id="state">Loading</span><script type="module">
+import * as THREE from 'three'
+import { Weather } from './src/game/rendering/Weather'
+import { GroundSurface } from './src/game/world/terrain/GroundSurface'
+import { TerrainRelief } from './src/game/world/terrain/TerrainRelief'
+import { fieldMap } from './src/game/world/terrain/Valley'
+import { RainCover } from './src/game/world/environments/Rain'
+const weather = new Weather(), relief = new TerrainRelief()
+const renderer = new THREE.WebGLRenderer({antialias:true})
+renderer.setSize(960,540)
+document.body.appendChild(renderer.domElement)
+const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(54,16/9,.1,80)
+cam.layers.enableAll()
+cam.position.set(1.2,3.7,5.5)
+cam.lookAt(.3,-.25,.12)
+const sun = new THREE.DirectionalLight(0xffefcf,3.7)
+sun.position.set(-20,24,-4)
+scene.add(sun,new THREE.HemisphereLight(0xf3f6ff,0x776655,1.5))
+const ground = new GroundSurface(relief,fieldMap(),weather,new RainCover().texture)
+scene.add(ground.base,ground.detail)
+function draw(label){renderer.render(scene,cam);document.getElementById('state').textContent=label}
+THREE.DefaultLoadingManager.onLoad=()=>draw('Ready')
+document.getElementById('cut').onclick=()=>{ground.refresh(relief.carve(new THREE.Vector3(.3,0,.12),1));draw('Crater')}
+document.getElementById('rain').onclick=()=>{weather.setModes({timeOfDay:'day',weather:'rain'},true);sun.intensity=1.4;draw('Wet')}
+document.getElementById('reset').onclick=()=>{const area=relief.reset();if(area)ground.refresh(area);draw('Restored')}
+</script>

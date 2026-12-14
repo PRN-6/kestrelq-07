@@ -2,8 +2,9 @@ import { MechEffects } from '@/game/systems/animation/MechEffects';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
+import { COLLISION_GROUPS, hitSurface } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { BulletStream } from '@/game/systems/combat/Minigun';
 
 export interface ArtilleryImpactEvent {
   readonly pilot?: number;
@@ -23,12 +24,17 @@ interface ActiveShell {
   readonly pos: THREE.Vector3;
   readonly vel: THREE.Vector3;
   age: number;
+  /** Metres flown since the last vapour ring. */
+  sinceRing: number;
 }
 
 export const ARTILLERY_MUZZLE_SPEED_MPS = 155;
 const MAX_SHELL_LIFETIME_SEC = 3.2;
 const BLAST_RADIUS_METERS = 7.2;
 const MAX_BLAST_IMPULSE = 3600;
+/** The shell drags hoops of vapour behind it while it outruns its own sound. */
+const VAPOUR_RANGE_METERS = 95;
+const VAPOUR_SPACING_METERS = 11;
 const tempNextPos = new THREE.Vector3();
 const tempSegment = new THREE.Vector3();
 const tempFwd = new THREE.Vector3(0, 0, -1);
@@ -50,6 +56,8 @@ export class ArtillerySystem {
 
   private readonly shells: ActiveShell[] = [];
   readonly effects = new MechEffects(this.group);
+  /** Rounds of every minigun, in the air next to the shells. */
+  readonly bullets: BulletStream;
   private readonly shellGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.35, 8);
   private readonly shellMat = new THREE.MeshBasicMaterial({ color: '#ffdf88' });
   private readonly streakGeo = new THREE.ConeGeometry(0.119, 4.3, 8);
@@ -72,6 +80,7 @@ export class ArtillerySystem {
     this.physicsWorld = physicsWorld;
     this.excludeBody = excludeBody;
     this.group.name = 'ArtilleryBallisticsAndVFX';
+    this.bullets = new BulletStream(this.group, physicsWorld, this.effects);
     this.shellGeo.rotateX(Math.PI * 0.5);
     this.streakGeo.rotateX(Math.PI * 0.5);
     this.scene.add(this.group);
@@ -141,6 +150,7 @@ export class ArtillerySystem {
       pos: spawnPos.clone(),
       vel,
       age: 0,
+      sinceRing: 0,
     });
 
     this.effects.burst(muzzleWorldPos, dir);
@@ -156,6 +166,7 @@ export class ArtillerySystem {
       this.cooldownRemainingSec = Math.max(0, this.cooldownRemainingSec - fixedDt);
     }
 
+    this.bullets.fixedUpdate(fixedDt);
     const gravityY = ENGINE_CONFIG.gravity.y;
 
     for (let i = this.shells.length - 1; i >= 0; i -= 1) {
@@ -186,7 +197,7 @@ export class ArtillerySystem {
           const hitPoint = new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z);
           const hitNormal = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z).normalize();
           const hitDynamic = this.applyBlastImpulse(hitPoint);
-          this.effects.impact(hitPoint, hitNormal);
+          this.effects.impact(hitPoint, hitNormal, 1, hitSurface(hit.collider));
           this.onImpact?.({
             pilot: shell.pilot,
             point: hitPoint,
@@ -200,6 +211,14 @@ export class ArtillerySystem {
         }
       }
 
+      shell.sinceRing += segLen;
+      const flown = shell.age * ARTILLERY_MUZZLE_SPEED_MPS;
+      if (shell.sinceRing > VAPOUR_SPACING_METERS && flown < VAPOUR_RANGE_METERS) {
+        shell.sinceRing = 0;
+        const fade = 1 - flown / VAPOUR_RANGE_METERS;
+        tempDir.copy(shell.vel).normalize();
+        this.effects.shocks.ring(tempNextPos, tempDir, 0.7 + fade * 0.8, 0.4, 0.22 + fade * 0.3);
+      }
       shell.pos.copy(tempNextPos);
       if (shell.age >= MAX_SHELL_LIFETIME_SEC || shell.pos.y < -30) {
         this.removeShellAt(i);
@@ -222,6 +241,7 @@ export class ArtillerySystem {
       }
     }
 
+    this.bullets.update(interpolationAlpha);
     this.effects.update(dt);
   }
 
@@ -229,6 +249,7 @@ export class ArtillerySystem {
     while (this.shells.length > 0) {
       this.removeShellAt(this.shells.length - 1);
     }
+    this.bullets.reset();
     this.effects.reset();
     this.cooldownRemainingSec = 0;
   }
@@ -239,6 +260,7 @@ export class ArtillerySystem {
     }
     this.reset();
     this.disposed = true;
+    this.bullets.dispose();
     this.group.removeFromParent();
     this.shellGeo.dispose();
     this.shellMat.dispose();

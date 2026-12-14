@@ -1,8 +1,10 @@
-import type { GrappleState } from '@/types/engine';
+import type { SiegeSnapshot } from '@/game/siege/SiegeDirector';
+import type { BattleMode, GrappleState, SiegePhase } from '@/types/engine';
 import type { JumpPhase } from '@/game/systems/movement/ProxyMovementSystem';
+import { WAVES } from '@/game/siege/SiegePlan';
 
 /** Raise this whenever the messages change, so old tabs get a clear notice. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 export const MAX_PLAYERS = 4;
 export const NAME_LENGTH = 16;
 
@@ -44,10 +46,20 @@ export interface MechState {
   terrainRoll: number;
   forwardAccel: number;
   turnAccel: number;
+  skid: number;
   suspension: number;
   traverse: number;
   elevation: number;
   cables: [CableState, CableState];
+  minigun: MinigunState;
+}
+
+/** The nose gun, so it aims, spins and fires on everyone's screen. */
+export interface MinigunState {
+  traverse: number;
+  elevation: number;
+  spin: number;
+  firing: boolean;
 }
 
 /** One Legion machine as the host has it. */
@@ -62,6 +74,10 @@ export interface UnitState {
   elevation: number;
   alert: number;
   integrity: number;
+  /** How often it has been deployed in this battle. */
+  tour: number;
+  /** False while it is held in reserve. */
+  stationed: boolean;
 }
 
 export type GameMessage =
@@ -80,8 +96,10 @@ export type GameMessage =
     }
   | { t: 'pulse'; battle: number; unit: number; p: Triple; d: Triple; reach: number }
   | { t: 'hurt'; battle: number; amount: number }
-  | { t: 'start'; battle: number }
-  | { t: 'reset'; battle: number }
+  | { t: 'start'; battle: number; mode: BattleMode }
+  | { t: 'reset'; battle: number; mode: BattleMode }
+  | { t: 'siege'; battle: number; s: SiegeSnapshot }
+  | { t: 'shell'; battle: number; from: Triple; to: Triple; seconds: number }
   | { t: 'legion'; battle: number; tick: number; units: UnitState[] };
 
 /** Messages the room itself handles. */
@@ -96,6 +114,7 @@ export type Message = GameMessage | RoomMessage;
 
 const JUMP_PHASES: readonly JumpPhase[] = ['none', 'windup', 'launch', 'apex', 'descent'];
 const CABLE_STATES: readonly GrappleState[] = ['ready', 'flying', 'attached', 'pulling', 'miss'];
+const SIEGE_PHASES: readonly SiegePhase[] = ['prepare', 'assault', 'lull', 'won', 'lost'];
 /** Generous bounds of the map, against nonsense values. */
 const FAR = 4000;
 
@@ -119,7 +138,11 @@ const packState = (s: MechState): number[] => [
   round(s.velocityX, 100),
   round(s.velocityZ, 100),
   round(s.yawRate, 100),
-  (s.grounded ? 1 : 0) | (s.boosting ? 2 : 0) | (s.bracing ? 4 : 0) | (s.down ? 8 : 0),
+  (s.grounded ? 1 : 0) |
+    (s.boosting ? 2 : 0) |
+    (s.bracing ? 4 : 0) |
+    (s.down ? 8 : 0) |
+    (s.minigun.firing ? 16 : 0),
   JUMP_PHASES.indexOf(s.jumpPhase),
   round(s.windup, 100),
   round(s.verticalSpeed, 100),
@@ -137,8 +160,12 @@ const packState = (s: MechState): number[] => [
     ...cable.anchor.map((value) => round(value, 100)),
   ]),
   s.hull,
+  round(s.minigun.traverse, 100),
+  round(s.minigun.elevation, 100),
+  round(s.minigun.spin, 100),
+  round(s.skid, 100),
 ];
-const STATE_LENGTH = 29;
+const STATE_LENGTH = 33;
 
 const packUnit = (u: UnitState): number[] => [
   fine(u.x),
@@ -151,6 +178,7 @@ const packUnit = (u: UnitState): number[] => [
   fine(u.elevation),
   fine(u.alert),
   fine(u.integrity),
+  u.tour * 2 + (u.stationed ? 1 : 0),
 ];
 
 export function encode(message: Message): string {
@@ -186,7 +214,7 @@ function triple(value: unknown): Triple {
 function unpackState(value: unknown): MechState {
   const v = list(value, STATE_LENGTH);
   if (v.length !== STATE_LENGTH) throw new Malformed();
-  const flags = whole(v[7], 0, 15);
+  const flags = whole(v[7], 0, 31);
   const cable = (at: number): CableState => ({
     state: CABLE_STATES[whole(v[at], 0, CABLE_STATES.length - 1)]!,
     anchor: [num(v[at + 1]), num(v[at + 2]), num(v[at + 3])],
@@ -215,6 +243,28 @@ function unpackState(value: unknown): MechState {
     elevation: num(v[19], -90, 90),
     cables: [cable(20), cable(24)],
     hull: whole(v[28], 0, 100),
+    minigun: {
+      traverse: num(v[29], -180, 180),
+      elevation: num(v[30], -90, 90),
+      spin: num(v[31], 0, 1),
+      firing: (flags & 16) !== 0,
+    },
+    skid: num(v[32], 0, 1),
+  };
+}
+
+function siege(value: unknown): SiegeSnapshot {
+  const s = value as Record<string, unknown>;
+  const phase = SIEGE_PHASES.find((known) => known === s.phase);
+  if (!phase) throw new Malformed();
+  return {
+    phase,
+    wave: whole(s.wave, 1, WAVES.length),
+    seconds: num(s.seconds, 0, 600),
+    hostiles: whole(s.hostiles, 0, 255),
+    kills: whole(s.kills, 0, 1e5),
+    elapsed: num(s.elapsed, 0, 1e6),
+    parts: list(s.parts, 64).map((part) => num(part, 0, 1e5)),
   };
 }
 
@@ -270,14 +320,29 @@ function read(m: Record<string, unknown>): Message {
       };
     case 'start':
     case 'reset':
-      return { t: m.t, battle: whole(m.battle, 1, 1e9) };
+      return {
+        t: m.t,
+        battle: whole(m.battle, 1, 1e9),
+        mode: m.mode === 'siege' ? 'siege' : 'patrol',
+      };
+    case 'siege':
+      return { t: 'siege', battle: whole(m.battle, 1, 1e9), s: siege(m.s) };
+    case 'shell':
+      return {
+        t: 'shell',
+        battle: whole(m.battle, 1, 1e9),
+        from: triple(m.from),
+        to: triple(m.to),
+        seconds: num(m.seconds, 0.5, 20),
+      };
     case 'legion':
       return {
         t: 'legion',
         battle: whole(m.battle, 1, 1e9),
         tick: whole(m.tick, 0, Number.MAX_SAFE_INTEGER),
         units: list(m.units, 256).map((raw) => {
-          const u = list(raw, 10);
+          const u = list(raw, 11);
+          const tour = whole(u[10], 0, 1e6);
           return {
             x: num(u[0]),
             y: num(u[1]),
@@ -289,6 +354,8 @@ function read(m: Record<string, unknown>): Message {
             elevation: num(u[7]),
             alert: num(u[8], 0, 1),
             integrity: num(u[9], 0, 1e6),
+            tour: tour >> 1,
+            stationed: (tour & 1) === 1,
           };
         }),
       };

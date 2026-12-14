@@ -13,6 +13,8 @@ export interface CockpitUniforms {
   readonly uSun: { value: THREE.Vector3 };
   /** 1 in the open, 0 while a building keeps the cabin in shade. */
   readonly uSunlight: { value: number };
+  readonly uRain: { value: number };
+  readonly uNight: { value: number };
   /** Muzzle flash from the gun overhead. */
   readonly uFlash: { value: number };
   readonly uTime: { value: number };
@@ -186,6 +188,7 @@ void main() {
 `;
 
 const GLASS_FRAGMENT = /* glsl */ `
+uniform float uTime, uRain, uNight;
 uniform sampler2D uField;
 uniform vec3 uSun;
 uniform float uSunlight, uFlash;
@@ -221,7 +224,22 @@ void main() {
   vec3 color = vec3(0.15, 0.125, 0.095) * dirt * (0.55 + 0.75 * uSunlight);
   color += vec3(1.0, 0.8, 0.55) * light;
   color += vec3(1.0, 0.7, 0.38) * uFlash * (0.02 + dirt * 0.5 + scratch * 0.03);
-  gl_FragColor = vec4(color, clamp(dirt * 0.8 + 0.035, 0.0, 0.85));
+  float opacity=dirt*.8+.035;
+  if(uRain>0.) {
+    // Beads cling to the canopy, then slip down the glass at different speeds.
+    vec2 pane=at*vec2(34.,16.);
+    float column=fract(sin(floor(pane.x)*38.32)*835.2);
+    pane.y+=uTime*(.26+1.7*column*column)+column*16.;
+    vec3 seed=textureLod(uField,(floor(pane)+.5)/512.,0.).rgb;
+    vec2 delta=fract(pane)-vec2(.35+.3*seed.g,.5);
+    delta.y*=1.55;
+    float r=length(delta);
+    float bead=(1.-smoothstep(.13,.23,r))*smoothstep(.41,.92,seed.b)*uRain;
+    float glint=1.-smoothstep(.02,.105,length(delta-vec2(-.05,.065)));
+    color+=vec3(.63,.79,1.)*bead*(glint+.13*exp(-abs(r-.14)*38.))*(1.-.68*uNight);
+    opacity+=bead*.45;
+  }
+  gl_FragColor = vec4(color, clamp(opacity, 0.0, 0.85));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -276,6 +294,8 @@ export function createCockpitUniforms(panes: readonly Pane[]): CockpitUniforms {
     uPanes: { value: panes.flat() },
     uSun: { value: new THREE.Vector3(0, 1, 0) },
     uSunlight: { value: 1 },
+    uRain: { value: 0 },
+    uNight: { value: 0 },
     uFlash: { value: 0 },
     uTime: { value: 0 },
   };

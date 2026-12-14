@@ -48,6 +48,7 @@ export function litter(
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       reliefGrid: { value: surface.grid },
+      craterMap: { value: surface.scars },
       valleyField: { value: field },
       focus: { value: center },
       tracks: { value: surface.tracks.map },
@@ -81,7 +82,7 @@ export function litter(
      float patchiness=texture2D(valleyField,root*.086).r;
      float shoulder=vergeDistance(root);
      float distanceMask=1.-smoothstep(12.,16.5,length(local));
-     float scale=distanceMask*(1.-imprint(root).a);
+     float scale=distanceMask*(1.-imprint(root).a)*(1.-smoothstep(.12,.6,craterAt(root).r));
      float h=seedData.w;
      vec3 q=position;
      ${

@@ -63,6 +63,16 @@ export function verge(x: number, z: number) {
     Math.abs(radial - RING_ROADS[1]) - 4.5,
   );
 }
+/**
+ * Level ground cut into the slope beside the south road: the godown where free
+ * roam begins, and the concrete yard between its doors and the road.
+ */
+export const GODOWN_SITE = { x0: -43.5, x1: -12.5, z0: 130, hall: 150, z1: 198 } as const;
+/** Metres from that site, or from the hall on it. 0 inside. */
+export function siteDistance(x: number, z: number, z0: number = GODOWN_SITE.z0) {
+  const { x0, x1, z1 } = GODOWN_SITE;
+  return Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
+}
 export const hollows = [
   [-13, -18, 5.7],
   [19, -32, 7],
@@ -100,6 +110,7 @@ export function heightAt(x: number, z: number) {
   if (edge > 112) {
     const hills = noise(x * 0.008, z * 0.008) * 16 + noise(x * 0.021, z * 0.021) * 4;
     h += smooth((edge - 112) / 88) * smooth(shoulder / 56) * (hills - 4);
+    h *= smooth(siteDistance(x, z) / 14);
   }
   return (
     h + smooth((edge - RIM_START) / (HALF - RIM_START)) * (9 + noise(x * 0.044, z * 0.044) * 9)
@@ -148,6 +159,9 @@ function fieldPixels() {
           if (d < 1.25) cover *= smooth(d / 1.25);
         }
       }
+      // Nothing grows under the roof of the godown, and only weeds in its yard.
+      cover *= smooth((siteDistance(x, z, GODOWN_SITE.hall) - 1) / 4);
+      if (siteDistance(x, z) === 0) cover *= 0.5;
       data[n + 3] = Math.round(cover * 255);
     }
   }

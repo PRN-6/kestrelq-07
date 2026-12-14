@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Pool } from './Pool';
+import type { Weather } from '@/game/rendering/Weather';
 import { detailLevels, detailReady } from '@/game/rendering/detailLevels';
 import { applyFoliageWindAndCrushShader, detailRatios, loadRoadsideBank } from './RoadsideAssets';
 
@@ -14,6 +15,7 @@ export const bankColliders = [
 type Surface = (x: number, z: number) => number;
 type Dressing = { x: number; z: number; width: number; plant: boolean };
 type PatchOptions = {
+  weather?: Weather;
   x?: number;
   z?: number;
   url?: string;
@@ -99,7 +101,7 @@ export class AlderBend {
     this.root.name = 'Alder Bend • 10 by 12 metres';
     this.root.position.set(x, 0, z);
     const local: Surface = (u, v) => heightAt(u + x, v + z);
-    this.pool = new Pool(local(-1.74, -0.18));
+    this.pool = new Pool(local(-1.74, -0.18), { weather: options.weather });
     this.foliage.name = 'Alder Bend • undergrowth';
     this.root.add(this.pool.mesh, this.foliage);
     this.ready = (options.bankPromise ?? loadRoadsideBank(url))

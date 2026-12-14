@@ -3,6 +3,7 @@ import { LEG_IDS, type LegId, type MechRigHandles } from '@/types/mech';
 import { bindMechRigHandles } from './MechRigContract';
 import { clamp, degToRad, radToDeg, wrapAngleRadians } from '@/utils/math';
 import type { AssetManager } from '@/game/core/AssetManager';
+import { MinigunRig } from './MinigunRig';
 
 export const KESTREL_URLS = ['', '-lod1', '-lod2'].map(
   (suffix) => '/assets/models/mech/q07/player-mech' + suffix + '.glb',
@@ -371,11 +372,13 @@ export class KestrelRig {
 
 export class KestrelModels {
   readonly object = new THREE.Group();
+  readonly minigun: MinigunRig;
   private active = 0;
 
   constructor(readonly levels: KestrelRig[]) {
     this.object.name = unitName;
     for (const level of levels) this.object.add(level.root);
+    this.minigun = new MinigunRig(levels.map((level) => level.handles.chassis));
     this.select(0);
   }
 
@@ -394,6 +397,10 @@ export class KestrelModels {
 
   get rig() {
     return this.levels[this.active]!;
+  }
+
+  get lod() {
+    return this.active;
   }
 
   select(lod: number) {

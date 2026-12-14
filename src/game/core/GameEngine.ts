@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { AudioManager } from '@/game/audio/AudioManager';
+import { BattleAudio } from '@/game/audio/BattleAudio';
 import { MechMovementAudio } from '@/game/audio/MechMovementAudio';
 import { CameraController } from '@/game/camera/CameraController';
 import { AssetManager } from '@/game/core/AssetManager';
@@ -30,6 +31,7 @@ import type { GameMessage, MechId, UnitState } from '@/game/net/messages';
 import { PhysicsDebugRenderer } from '@/game/physics/PhysicsDebugRenderer';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { Lighting } from '@/game/rendering/Lighting';
+import { Weather } from '@/game/rendering/Weather';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import { PostProcessing } from '@/game/rendering/PostProcessing';
 import { QualityManager } from '@/game/rendering/QualityManager';
@@ -37,11 +39,19 @@ import { Renderer } from '@/game/rendering/Renderer';
 import { ShaderRegistry } from '@/game/shaders/ShaderRegistry';
 import { GSAPTimelineRegistry } from '@/game/systems/animation/GSAPTimelineRegistry';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
+import { spreadFor } from '@/game/systems/combat/Minigun';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
 import { INITIAL_DEFENSE } from '@/game/systems/combat/EnemyAttacks';
+import { FieldBattery } from '@/game/siege/FieldBattery';
+import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
+import { SiegeBattle, type Squad } from '@/game/siege/SiegeBattle';
+import { SIEGE_RESERVES } from '@/game/siege/SiegePlan';
+import { SquadTracker, type Sighting } from '@/game/siege/SquadTracker';
+import { GODOWN_SPAWNS } from '@/game/world/environments/Godown';
 import { SandboxEnvironment } from '@/game/world/environments/SandboxEnvironment';
 import { SandboxTerrain } from '@/game/world/terrain/SandboxTerrain';
 import type {
+  BattleMode,
   CameraMode,
   CombatSectorInfo,
   CombatStatusInfo,
@@ -52,11 +62,14 @@ import type {
   GamePhase,
   QualityPresetName,
   RoomPlayerStatus,
+  SiegeInfo,
   Vector3Snapshot,
+  WorldSettings,
+  WeaponId,
 } from '@/types/engine';
 import { createLogger } from '@/utils/logger';
 
-export interface EngineSettingsPayload {
+export interface EngineSettingsPayload extends WorldSettings {
   readonly qualityPreset: QualityPresetName;
   readonly resolutionScale: number;
   readonly exposure: number;
@@ -84,6 +97,7 @@ export class GameEngine {
   private scene: THREE.Scene | null = null;
   private renderer: Renderer | null = null;
   private lighting: Lighting | null = null;
+  private readonly weather = new Weather();
   private postProcessing: PostProcessing | null = null;
   private qualityManager: QualityManager | null = null;
   private shaderRegistry: ShaderRegistry | null = null;
@@ -94,6 +108,7 @@ export class GameEngine {
   private cameraController: CameraController | null = null;
   private audioManager: AudioManager | null = null;
   private movementAudio: MechMovementAudio | null = null;
+  private battleAudio: BattleAudio | null = null;
   private gsapRegistry: GSAPTimelineRegistry | null = null;
   private telemetry: DebugTelemetry | null = null;
 
@@ -113,6 +128,12 @@ export class GameEngine {
   private enemyRegistry: EnemyRegistry | null = null;
   private readonly enemyUnits: EnemyUnit[] = [];
   private gameLoop: GameLoop | null = null;
+
+  private mode: BattleMode = 'patrol';
+  private siege: SiegeBattle | null = null;
+  private readonly tracker = new SquadTracker();
+  private readonly fieldBattery = new FieldBattery();
+  private siegeSendAccum = 0;
 
   private room: Room | null = null;
   private roomCode: string | null = null;
@@ -154,6 +175,27 @@ export class GameEngine {
 
   get combatSector(): CombatSectorInfo | null {
     return this.currentSector;
+  }
+
+  get battleMode(): BattleMode {
+    return this.mode;
+  }
+
+  get settingsOpenedFromBattle(): boolean {
+    return (
+      this.previousPhaseBeforeSettings === 'playing' ||
+      this.previousPhaseBeforeSettings === 'paused' ||
+      this.previousPhaseBeforeSettings === 'debrief'
+    );
+  }
+
+  get siegeInfo(): SiegeInfo | null {
+    return this.siege?.info ?? null;
+  }
+
+  /** Whether the battle goes on while the local pilot is knocked out. */
+  private get persistent(): boolean {
+    return this.inCoopBattle || this.mode === 'siege';
   }
 
   get roomState(): CoopRoomState {
@@ -218,17 +260,13 @@ export class GameEngine {
         'LIGHTING',
         'Building atmospheric lighting and post-processing',
       );
-      this.lighting = new Lighting(this.scene, this.shaderRegistry);
+      this.lighting = new Lighting(this.scene, this.shaderRegistry, this.weather);
       this.cameraController = new CameraController(
         Math.max(1, this.renderer.width) / Math.max(1, this.renderer.height),
         this.renderer.canvas,
       );
       this.cameraController.camera.layers.enable(GROUND_COVER_LAYER);
-      this.postProcessing = new PostProcessing(
-        this.renderer,
-        this.scene,
-        this.cameraController.camera,
-      );
+      this.postProcessing = new PostProcessing(this.renderer, this.weather);
       this.qualityManager = new QualityManager();
 
       this.emitLoadingProgress(0.76, 'INPUT', 'Registering input, audio, and debug telemetry');
@@ -237,6 +275,7 @@ export class GameEngine {
       });
       this.audioManager = new AudioManager();
       this.movementAudio = new MechMovementAudio(this.audioManager);
+      this.battleAudio = new BattleAudio(this.audioManager);
       this.gsapRegistry = new GSAPTimelineRegistry();
       this.physicsDebugRenderer = new PhysicsDebugRenderer(this.scene);
       this.telemetry = new DebugTelemetry();
@@ -268,15 +307,22 @@ export class GameEngine {
         inspectionLegionRigs,
       );
       this.scene.environment = this.inspection.environment;
-      this.scene.environmentIntensity = 0.42;
-      this.terrain = new SandboxTerrain(this.scene, this.physicsWorld);
+      this.terrain = new SandboxTerrain(this.scene, this.physicsWorld, this.weather);
       this.environment = new SandboxEnvironment(this.scene, this.physicsWorld, this.terrain);
+      this.environment.godown.onOpen = (at) => {
+        this.battleAudio?.door(at);
+        this.events.emit('siege:notice', {
+          ...{ title: 'Godown 07', tone: 'info' },
+          text: 'The doors are opening. Follow the road north into the valley.',
+        });
+      };
       this.artillerySystem = new ArtillerySystem(this.scene, this.physicsWorld);
+      this.artillerySystem.effects.onCrater = (point, size) => this.terrain?.crater(point, size);
       this.engagement = new EngagementSystem(
         this.scene,
         this.physicsWorld,
         this.artillerySystem.effects,
-        this.lighting.sunDirection,
+        this.weather.uniforms.uSunDirection.value,
         {
           onHit: (hit) => this.events.emit('combat:hit', hit),
           onStatus: (status) => this.events.emit('combat:status', status),
@@ -299,9 +345,14 @@ export class GameEngine {
             this.events.emit('combat:defense', status);
             if (this.inCoopBattle) this.publishRoomState();
           },
-          onIncomingImpact: (at, damage) => {
-            if (damage > 0) this.cameraController?.addShake(0.045 + damage * 0.006);
-            this.movementAudio?.playShellImpact(this.distanceToPlayer(at), 1.32);
+          onEnemyShot: (muzzle, weight) => this.battleAudio?.legionShot(muzzle, weight),
+          onNearMiss: (at) => this.battleAudio?.flyby(at),
+          onIncomingImpact: (at, damage, weight) => {
+            if (damage > 0) {
+              this.cameraController?.addShake(0.045 + damage * 0.006);
+              this.battleAudio?.hullHit(Math.min(1, damage / 24));
+            }
+            this.battleAudio?.blast(at, 0.45 + weight * 0.6);
           },
           onPulseLaunched: (origin, direction, reach, source) => {
             if (!this.inCoopBattle || !this.room?.isHost) return;
@@ -324,19 +375,20 @@ export class GameEngine {
                 amount: Math.min(100, Math.round(damage)),
               });
             }
-            this.movementAudio?.playShellImpact(this.distanceToPlayer(point), 1.32);
+            this.battleAudio?.blast(point, 0.6);
           },
+          onStructureHit: (handle, damage, at) => this.siege?.structureHit(handle, damage, at),
           onRespawn: () => {
             // Only the player returns. Destroyed enemies stay down.
             this.inputManager?.resetAllInputs();
-            this.playerMech?.resetToSpawn(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
+            this.placePlayer(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
             this.cameraController?.resetView();
             this.publishTarget(null);
           },
-          onDestroyed: (at) => this.playBlastAt(at, 0.72),
+          onDestroyed: (at) => this.blastAt(at, 1.5),
           onCrash: (at, massKg) => {
             this.terrain?.plantPoolRipple(at.x, at.z, 1.4);
-            this.movementAudio?.playWreckCrash(this.distanceToPlayer(at), massKg);
+            this.battleAudio?.crash(at, massKg);
           },
         },
       );
@@ -357,7 +409,15 @@ export class GameEngine {
           this.engagement?.resolveImpact(impact);
         }
         this.terrain?.plantPoolRipple(point.x, point.z, 1.4);
-        this.movementAudio?.playShellImpact(this.distanceToPlayer(point));
+        this.blastAt(point, 1);
+      };
+      this.artillerySystem.bullets.onImpact = (impact) => {
+        const authoritative = !this.inCoopBattle || this.room?.isHost;
+        const struck = authoritative ? this.engagement?.resolveBullet(impact) : null;
+        this.battleAudio?.bullet(
+          impact.point,
+          struck ?? (impact.surface === 'steel' ? 'metal' : 'dirt'),
+        );
       };
       this.playerMech = new PlayerMechProxy(
         this.scene,
@@ -378,10 +438,15 @@ export class GameEngine {
         return null;
       });
 
+      this.engagement.incoming.listener = this.playerMech.object3D.position;
+      this.postProcessing.setShockFronts(this.artillerySystem.effects.shocks);
+
       this.spawnLegionSquadron(legionScenes);
+      this.siege = this.createSiege();
 
       this.cameraController.setTarget(this.playerMech);
       this.cockpit = new Cockpit(cabin, {
+        weather: this.weather,
         scene: this.scene,
         camera: this.cameraController.camera,
         view: this.cameraController.cockpitMode,
@@ -458,13 +523,14 @@ export class GameEngine {
     this.attachRoom(room, normalized);
   }
 
-  deployRoom(): void {
+  deployRoom(mode: BattleMode = 'patrol'): void {
     if (!this.initialized || this.disposed || !this.room?.isHost || this.inCoopBattle) {
       return;
     }
     this.battle += 1;
+    this.mode = mode;
     this.enterCoopBattle(this.battle, false);
-    this.room.send({ t: 'start', battle: this.battle });
+    this.room.send({ t: 'start', battle: this.battle, mode });
   }
 
   leaveRoom(): void {
@@ -492,17 +558,28 @@ export class GameEngine {
     }
   }
 
+  /** Free roam: the whole valley, with the Legion garrison at its posts. */
   enterSandbox(): void {
+    this.enterBattle('patrol');
+  }
+
+  /** The main battle: hold the fortress against an army that comes in waves. */
+  startSiege(): void {
+    this.enterBattle('siege');
+  }
+
+  private enterBattle(mode: BattleMode): void {
     if (!this.initialized || this.disposed) {
       return;
     }
     if (this.room && !this.inCoopBattle) {
       if (this.room.isHost) {
-        this.deployRoom();
+        this.deployRoom(mode);
       }
       return;
     }
-    this.applyWorldReset(0);
+    if (!this.inCoopBattle) this.mode = mode;
+    this.applyWorldReset(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
     this.resume();
   }
 
@@ -510,15 +587,18 @@ export class GameEngine {
     if (!this.initialized || this.disposed || this.phase !== 'playing') {
       return;
     }
+    this.suspendGameplay();
+    this.transitionPhase('paused');
+  }
+
+  private suspendGameplay(): void {
     if (!this.inCoopBattle) {
       this.gameLoop?.setPaused(true);
       this.gsapRegistry?.pauseAll();
     }
     this.inputManager?.setGameplayEnabled(false);
     this.cameraController?.setOrbitInteractionEnabled(false);
-    this.movementAudio?.stopContinuous();
-    this.audioManager?.stopLooping();
-    this.transitionPhase('paused');
+    this.silence();
   }
 
   resume(): void {
@@ -538,15 +618,15 @@ export class GameEngine {
     if (!this.initialized || this.disposed) {
       return;
     }
-    if (this.phase !== 'settings') {
-      this.previousPhaseBeforeSettings = this.phase === 'playing' ? 'paused' : this.phase;
+    if (this.phase === 'settings') return;
+    this.previousPhaseBeforeSettings = this.phase;
+    if (this.phase === 'playing') {
+      this.suspendGameplay();
+    } else {
+      if (!this.inCoopBattle) this.gameLoop?.setPaused(true);
+      this.inputManager?.setGameplayEnabled(false);
+      this.silence();
     }
-    if (!this.inCoopBattle) {
-      this.gameLoop?.setPaused(true);
-    }
-    this.inputManager?.setGameplayEnabled(false);
-    this.movementAudio?.stopContinuous();
-    this.audioManager?.stopLooping();
     this.transitionPhase('settings');
   }
 
@@ -555,7 +635,9 @@ export class GameEngine {
       return;
     }
     const target = this.previousPhaseBeforeSettings;
-    if (target === 'paused') {
+    if (target === 'playing') {
+      this.resume();
+    } else if (target === 'paused') {
       this.transitionPhase('paused');
     } else {
       this.transitionPhase('menu');
@@ -576,9 +658,9 @@ export class GameEngine {
     }
     this.gameLoop?.setPaused(true);
     this.inputManager?.setGameplayEnabled(false);
-    this.movementAudio?.stopContinuous();
-    this.audioManager?.stopLooping();
+    this.silence();
     this.setCameraMode('third-person');
+    this.mode = 'patrol';
     this.applyWorldReset(0);
     this.transitionPhase('menu');
   }
@@ -594,18 +676,32 @@ export class GameEngine {
     if (this.inCoopBattle && this.room?.isHost) {
       this.battle += 1;
       this.legionTick = 0;
-      this.room.send({ t: 'reset', battle: this.battle });
+      this.room.send({ t: 'reset', battle: this.battle, mode: this.mode });
     }
   }
 
   private applyWorldReset(seat: number): void {
-    this.playerMech?.resetToSpawn(seat);
+    this.events.emit('battle:mode', { mode: this.mode });
+    this.engagement?.incoming.setCoop(this.persistent);
+    this.placePlayer(seat);
     this.artillerySystem?.reset();
     this.environment?.resetDynamicProps();
+    // Free roam starts behind shut doors. In a siege the godown just stands open.
+    this.environment?.godown.muster(this.mode === 'patrol');
     this.terrain?.reset();
-    for (const enemy of this.enemyUnits) {
+    this.enemyUnits.forEach((enemy, index) => {
       enemy.resetToSpawn();
+      if (index >= LEGION_DEPLOYMENTS.length) enemy.withdraw();
+    });
+    this.tracker.reset();
+    this.fieldBattery.reset();
+    this.siegeSendAccum = 0;
+    if (this.mode === 'siege') this.siege?.start(this.inCoopBattle && !this.room?.isHost);
+    else {
+      this.siege?.stop();
+      this.events.emit('siege:changed', null);
     }
+    this.battleAudio?.setFrontLine(0);
     for (const remote of this.remotePilots.values()) {
       remote.reset();
     }
@@ -618,10 +714,19 @@ export class GameEngine {
     if (this.inCoopBattle) this.publishRoomState();
   }
 
+  private placePlayer(seat: number): void {
+    const spawns = this.mode === 'siege' ? PILOT_SPAWNS : GODOWN_SPAWNS;
+    this.playerMech?.resetToSpawn(seat, spawns[seat % spawns.length]);
+  }
+
   requestPointerLock(): void {
     if (this.phase === 'playing' && this.cameraController?.activeMode !== 'debug-orbit') {
       this.inputManager?.requestPointerLock();
     }
+  }
+
+  selectWeapon(weapon: WeaponId): void {
+    if (this.phase === 'playing') this.playerMech?.selectWeapon(weapon);
   }
 
   setCameraMode(mode: CameraMode): void {
@@ -650,7 +755,10 @@ export class GameEngine {
 
   applySettings(next: EngineSettingsPayload): void {
     this.settings = { ...next };
+    this.weather.setModes(next, this.phase !== 'playing');
     this.terrain?.grass.setQuality(next.qualityPreset);
+    this.terrain?.rain.setQuality(next.qualityPreset);
+    this.terrain?.rain.update();
 
     if (
       this.qualityManager &&
@@ -729,6 +837,8 @@ export class GameEngine {
     this.inspection = null;
     for (const finish of this.hangarFinishes) finish.dispose();
     this.hangarFinishes.length = 0;
+    this.siege?.dispose();
+    this.siege = null;
     this.engagement?.dispose();
     this.engagement = null;
     this.artillerySystem?.dispose();
@@ -766,6 +876,8 @@ export class GameEngine {
 
     this.movementAudio?.dispose();
     this.movementAudio = null;
+    this.battleAudio?.dispose();
+    this.battleAudio = null;
     this.audioManager?.dispose();
     this.audioManager = null;
 
@@ -789,11 +901,11 @@ export class GameEngine {
     const startMs = performance.now();
 
     const downed = Boolean(this.engagement?.incoming.disabled);
-    if (!this.inCoopBattle && downed) {
+    if (!this.persistent && downed) {
       this.engagement?.fixedUpdate(fixedDt);
       return;
     }
-    if (this.inCoopBattle) {
+    if (this.persistent) {
       this.playerMech.setDowned(downed);
     }
     this.playerMech.fixedUpdate(fixedDt);
@@ -802,6 +914,7 @@ export class GameEngine {
       enemy.fixedUpdate?.(fixedDt);
     }
     this.engagement?.fixedUpdate(fixedDt);
+    this.stepSiege(fixedDt);
     this.physicsWorld.step(fixedDt);
     this.environment.fixedUpdate();
 
@@ -820,8 +933,13 @@ export class GameEngine {
     }
 
     const dt = time.deltaSeconds;
-    this.environment?.update(time.interpolationAlpha);
-    if (this.inCoopBattle || !this.engagement?.incoming.disabled) {
+    this.weather.update(dt);
+    this.lighting?.updateLighting();
+    this.environment?.update(
+      time.interpolationAlpha,
+      this.playerMech?.object3D.position ?? this.cameraController.camera.position,
+    );
+    if (this.persistent || !this.engagement?.incoming.disabled) {
       this.playerMech?.updatePose(dt, time.interpolationAlpha);
     }
     this.artillerySystem?.update(dt, time.interpolationAlpha);
@@ -832,6 +950,7 @@ export class GameEngine {
       this.stepCoopSync(dt);
     }
     this.engagement?.update(dt);
+    this.siege?.update(dt);
     if (this.playerMech) this.terrain?.update(this.playerMech.object3D.position, dt);
 
     this.cameraController.update(
@@ -850,6 +969,7 @@ export class GameEngine {
       );
       this.events.emit('reticle:updated', reticle);
     }
+    this.listen(dt);
     this.cockpit?.update(dt, this.cameraController.activeMode === 'cockpit');
     this.targetScanTimer -= dt;
     if (this.engagement && this.targetScanTimer <= 0) {
@@ -859,8 +979,8 @@ export class GameEngine {
     }
 
     if (this.lighting && this.playerMech) {
-      const targetPos = this.playerMech.getWorldPosition(new THREE.Vector3());
-      this.lighting.updateShadowTarget(targetPos, this.cameraController.camera.position);
+      const { position, rotation } = this.playerMech.object3D;
+      this.lighting.updateShadowTarget(position, this.cameraController.camera.position, rotation.y);
     }
 
     this.physicsDebugRenderer?.update(this.physicsWorld);
@@ -878,7 +998,11 @@ export class GameEngine {
       this.inputManager.endFrame();
     }
 
-    if (this.inspection && this.phase === 'menu') {
+    // Opening configuration in the hangar should not compile the entire battlefield.
+    const hangar =
+      this.phase === 'menu' ||
+      (this.phase === 'settings' && this.previousPhaseBeforeSettings === 'menu');
+    if (this.inspection && hangar) {
       for (const finish of this.hangarFinishes) finish.uniforms.uTime.value += time.rawDeltaSeconds;
       this.inspection.render(time.rawDeltaSeconds);
     } else {
@@ -893,13 +1017,32 @@ export class GameEngine {
     this.publishTelemetryIfDue(time);
   }
 
+  /** Stops everything that loops or is still on its way to the listener. */
+  private silence(): void {
+    this.movementAudio?.stopContinuous();
+    this.battleAudio?.hush();
+    this.audioManager?.stopLooping();
+  }
+
+  /** Keeps sounds on the side of the screen where they happen. */
+  private listen(dt: number): void {
+    const camera = this.cameraController?.camera;
+    if (!camera || !this.battleAudio) return;
+    const { elements } = camera.matrixWorld;
+    this.battleAudio.listen(camera.position, elements[0], elements[2]);
+    this.battleAudio.update(dt);
+  }
+
   private distanceToPlayer(at: { x: number; y: number; z: number }): number {
     const p = this.playerMech?.getPositionSnapshot();
     return p ? Math.hypot(at.x - p.x, at.y - p.y, at.z - p.z) : Infinity;
   }
 
-  private playBlastAt(at: THREE.Vector3, rate: number): void {
-    this.movementAudio?.playShellImpact(this.distanceToPlayer(at), rate);
+  /** The sound of an explosion and the jolt it sends through the ground. */
+  private blastAt(at: THREE.Vector3, size: number): void {
+    this.battleAudio?.blast(at, size);
+    const closeness = 1 - this.distanceToPlayer(at) / (34 * size);
+    if (closeness > 0) this.cameraController?.addShake(closeness ** 2 * 0.12 * size);
   }
 
   private publishTarget(target: CombatTargetInfo | null): void {
@@ -911,7 +1054,7 @@ export class GameEngine {
 
   private refreshSector(): void {
     const pos = this.playerMech?.getPositionSnapshot();
-    const sector = pos ? resolveCombatSector(pos, this.enemyUnits) : null;
+    const sector = pos && this.mode === 'patrol' ? resolveCombatSector(pos, this.enemyUnits) : null;
     const key = sector ? `${sector.area}:${sector.threat}:${sector.remaining}/${sector.total}` : '';
     if (key === this.lastSectorKey) return;
     this.lastSectorKey = key;
@@ -936,6 +1079,16 @@ export class GameEngine {
     }
     if (this.inputManager.isActionPressed('toggleCockpit')) {
       this.toggleCockpit();
+    }
+    if (this.inputManager.isActionPressed('toggleTime')) {
+      this.events.emit('world:changed', {
+        timeOfDay: this.weather.oppositeTime,
+      });
+    }
+    if (this.inputManager.isActionPressed('toggleRain')) {
+      this.events.emit('world:changed', {
+        weather: this.weather.oppositeWeather,
+      });
     }
     if (this.inputManager.isActionPressed('togglePhysicsDebug')) {
       const next = !this.settings.physicsDebug;
@@ -1044,7 +1197,12 @@ export class GameEngine {
       return;
     }
 
-    for (const item of LEGION_DEPLOYMENTS) {
+    // The garrison comes first: everyone in a room refers to units by index.
+    const reserves = SIEGE_RESERVES.map((unit, i) => ({
+      ...{ unit, threat: 'standard' as const, area: 'Vesper Crossing' },
+      cfg: { instanceId: `reserve-${unit}-${i}`, spawn: { x: 8, y: 0, z: -60 - i * 6 } },
+    }));
+    for (const item of [...LEGION_DEPLOYMENTS, ...reserves]) {
       const entity = new EnemyUnit(
         this.scene,
         this.physicsWorld,
@@ -1052,15 +1210,104 @@ export class GameEngine {
         { ...item.cfg, spec: LEGION_CATALOG[item.unit], threat: item.threat, area: item.area },
         (from) => this.getNearestLivingPlayer(from),
         (worldPos, massKg) => {
-          const dist = this.distanceToPlayer(worldPos);
-          this.movementAudio?.playEnemyFootstep(dist, massKg);
+          this.battleAudio?.footstep(worldPos, massKg);
           this.terrain?.plantPoolRipple(worldPos.x, worldPos.z, Math.min(1.15, massKg / 2600));
         },
       );
       this.enemyUnits.push(entity);
       this.enemyRegistry.register(entity);
       this.engagement?.register(entity);
+      if (this.enemyUnits.length > LEGION_DEPLOYMENTS.length) entity.withdraw();
     }
+  }
+
+  private createSiege(): SiegeBattle | null {
+    const { scene, physicsWorld, environment, artillerySystem, engagement } = this;
+    if (!scene || !physicsWorld || !environment || !artillerySystem || !engagement) return null;
+    return new SiegeBattle(
+      {
+        ...{ scene, physics: physicsWorld, fortress: environment.fortress },
+        ...{ units: this.enemyUnits, effects: artillerySystem.effects },
+        ...{ bullets: artillerySystem.bullets, smoke: engagement.smoke, audio: this.battleAudio },
+      },
+      {
+        onInfo: (info) => {
+          const front = { prepare: 0.3, assault: 0.6, lull: 0.25, won: 0, lost: 0.4 };
+          this.battleAudio?.setFrontLine(front[info.phase]);
+          this.events.emit('siege:changed', info);
+        },
+        onNotice: (notice) => this.events.emit('siege:notice', notice),
+        onMap: (blips) => this.events.emit('siege:map', { blips }),
+        onOver: () => this.debrief(),
+        onBlast: (at, size) => {
+          this.terrain?.plantPoolRipple(at.x, at.z, 1.4);
+          this.blastAt(at, size);
+        },
+        onShell: (from, to, seconds) => {
+          if (!this.inCoopBattle || !this.room?.isHost) return;
+          this.room.send({
+            ...{ t: 'shell', battle: this.battle, seconds },
+            ...{ from: from.toArray(), to: to.toArray() },
+          });
+        },
+        hurtPilot: ({ seat }, damage, at) => {
+          if (seat === (this.inCoopBattle ? (this.room?.selfId ?? 0) : 0))
+            engagement.incoming.hurt(damage, at);
+          else if (this.room?.isHost)
+            this.room.sendTo(seat, {
+              ...{ t: 'hurt', battle: this.battle },
+              amount: Math.min(100, Math.round(damage)),
+            });
+        },
+        wreck: (unit) => engagement.wreck(unit, new THREE.Vector3(0, 0, 1)),
+        repairSelf: (amount) => engagement.incoming.repair(amount),
+      },
+    );
+  }
+
+  /** The living Juggernauts, for everyone who hunts or shells them. */
+  private musterSquad(dt: number): Squad {
+    const selfSeat = this.inCoopBattle ? (this.room?.selfId ?? 0) : 0;
+    const sightings: Sighting[] = [];
+    if (this.playerMech && !this.engagement?.incoming.disabled) {
+      const body = this.playerMech.getExcludeRigidBody();
+      sightings.push({
+        seat: selfSeat,
+        at: body?.translation() ?? this.playerMech.getPositionSnapshot(),
+        aim: this.playerMech.gunDirection,
+      });
+    }
+    if (this.inCoopBattle)
+      for (const [seat, remote] of this.remotePilots)
+        if (remote.isTargetable)
+          sightings.push({ seat, at: remote.getPosition(), aim: remote.gunDirection });
+    const pilots = this.tracker.update(dt, sightings);
+    return {
+      pilots,
+      self: pilots.find((pilot) => pilot.seat === selfSeat) ?? null,
+      size: 1 + (this.inCoopBattle ? this.remotePilots.size : 0),
+    };
+  }
+
+  private stepSiege(dt: number): void {
+    const { siege } = this;
+    if (!siege) return;
+    const squad = this.musterSquad(dt);
+    if (this.mode === 'patrol' && (!this.inCoopBattle || this.room?.isHost))
+      this.fieldBattery.step(dt, this.enemyUnits, squad.pilots, (gun, at) =>
+        siege.bombard(gun, at),
+      );
+    siege.fixedUpdate(dt, squad);
+  }
+
+  /** The battle is decided: the pilot lets go of the controls, the valley lives on. */
+  private debrief(): void {
+    if (this.phase === 'menu' || this.phase === 'debrief') return;
+    this.inputManager?.setGameplayEnabled(false);
+    this.movementAudio?.stopContinuous();
+    this.setCameraMode('third-person');
+    this.gameLoop?.setPaused(false);
+    this.transitionPhase('debrief');
   }
 
   private getNearestLivingPlayer(from?: Vector3Snapshot): Vector3Snapshot | null {
@@ -1140,9 +1387,9 @@ export class GameEngine {
     if (this.phase !== 'menu' && this.phase !== 'booting') {
       this.gameLoop?.setPaused(true);
       this.inputManager?.setGameplayEnabled(false);
-      this.movementAudio?.stopContinuous();
-      this.audioManager?.stopLooping();
+      this.silence();
       this.setCameraMode('third-person');
+      this.mode = 'patrol';
       this.applyWorldReset(0);
       this.transitionPhase('menu');
     }
@@ -1225,8 +1472,13 @@ export class GameEngine {
           this.artillerySystem?.effects.footfall(contact, 0, 0, 0.25);
         },
         onFootTouchdown: (position, ev) => {
-          const dist = this.distanceToPlayer(position);
-          this.movementAudio?.playEnemyFootstep(dist, ev.mode === 'run' ? 2400 : 1400);
+          this.battleAudio?.footstep(position, ev.mode === 'run' ? 2400 : 1400);
+        },
+        onFootSlide: (point, vx, vz, strength) =>
+          this.artillerySystem?.effects.skid(point, vx, vz, strength),
+        onRound: (aim, beat, heat) => {
+          this.artillerySystem?.bullets.fire(aim, beat, spreadFor(heat, false), id);
+          this.battleAudio?.allyMinigun(aim.muzzle);
         },
       },
     );
@@ -1277,6 +1529,15 @@ export class GameEngine {
       }
     }
 
+    if (this.room.isHost && this.mode === 'siege') {
+      this.siegeSendAccum += dt;
+      const s = this.siegeSendAccum >= 0.4 ? this.siege?.snapshot() : null;
+      if (s) {
+        this.siegeSendAccum = 0;
+        this.room.send({ t: 'siege', battle: this.battle, s });
+      }
+    }
+
     this.hullSyncAccum += dt;
     if (this.hullSyncAccum >= 0.25) {
       this.hullSyncAccum = 0;
@@ -1289,7 +1550,7 @@ export class GameEngine {
     switch (msg.t) {
       case 'ready':
         if (this.room.isHost && this.inCoopBattle) {
-          this.room.sendTo(from, { t: 'start', battle: this.battle });
+          this.room.sendTo(from, { t: 'start', battle: this.battle, mode: this.mode });
           this.room.sendTo(from, {
             t: 'legion',
             battle: this.battle,
@@ -1301,11 +1562,13 @@ export class GameEngine {
       case 'start':
         if (this.room.isHost) return;
         if (this.inCoopBattle && this.battle === msg.battle) return;
+        this.mode = msg.mode;
         this.enterCoopBattle(msg.battle, true);
         this.room.send({ t: 'ready' });
         return;
       case 'reset':
         if (this.room.isHost) return;
+        this.mode = msg.mode;
         if (!this.inCoopBattle) {
           this.enterCoopBattle(msg.battle, true);
           this.room.send({ t: 'ready' });
@@ -1315,6 +1578,7 @@ export class GameEngine {
         this.legionTick = 0;
         this.lastRemoteLegionTick = -1;
         this.applyWorldReset(this.room.selfId);
+        if (this.phase === 'debrief') this.resume();
         return;
       default:
         break;
@@ -1332,7 +1596,7 @@ export class GameEngine {
         const origin = new THREE.Vector3(...msg.p);
         const dir = new THREE.Vector3(...msg.d);
         this.artillerySystem?.fire(origin, dir, { x: msg.v[0], y: msg.v[1], z: msg.v[2] }, from);
-        this.movementAudio?.playRemoteCannonFire(this.distanceToPlayer(origin));
+        this.battleAudio?.allyCannon(origin);
         break;
       }
       case 'hit': {
@@ -1357,6 +1621,8 @@ export class GameEngine {
           msg.reach,
           unit?.rigidBody,
           unit?.awareness.pulseSpeed,
+          unit?.awareness.weight,
+          unit?.getMuzzlePosition(new THREE.Vector3()),
         );
         break;
       }
@@ -1364,6 +1630,19 @@ export class GameEngine {
         if (this.room.isHost) return;
         const pos = this.playerMech?.getWorldPosition(new THREE.Vector3()) ?? new THREE.Vector3();
         this.engagement?.incoming.applyRemoteDamage(msg.amount, pos);
+        break;
+      }
+      case 'siege': {
+        if (!this.room.isHost) this.siege?.apply(msg.s);
+        break;
+      }
+      case 'shell': {
+        if (this.room.isHost) return;
+        this.siege?.showShell(
+          new THREE.Vector3(...msg.from),
+          new THREE.Vector3(...msg.to),
+          msg.seconds,
+        );
         break;
       }
       case 'legion': {

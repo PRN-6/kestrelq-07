@@ -25,6 +25,7 @@ import type { InputManager } from '@/game/input/InputManager';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { SUN_DIRECTION } from '@/game/rendering/atmosphereChunks';
+import type { Weather } from '@/game/rendering/Weather';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import { LEG_IDS } from '@/types/mech';
 import { clamp, damp, wrapAngleRadians } from '@/utils/math';
@@ -50,6 +51,7 @@ interface CabinExtras {
 }
 
 export interface CockpitContext {
+  readonly weather?: Weather;
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
   readonly view: CockpitCameraMode;
@@ -200,8 +202,12 @@ export class Cockpit {
       .invert()
       .multiply(camera.matrixWorld);
     this.turn.copy(view.cabinQuaternion).invert();
-    this.uniforms.uSun.value.copy(SUN_DIRECTION).applyQuaternion(this.turn);
+    this.uniforms.uSun.value
+      .copy(this.context.weather?.uniforms.uSunDirection.value ?? SUN_DIRECTION)
+      .applyQuaternion(this.turn);
     this.uniforms.uTime.value += dt;
+    this.uniforms.uRain.value = this.context.weather?.uniforms.uRain.value ?? 0;
+    this.uniforms.uNight.value = this.context.weather?.uniforms.uNight.value ?? 0;
 
     if (entered) {
       this.previousPosition.copy(mech.object3D.position);
@@ -274,7 +280,8 @@ export class Cockpit {
     this.sunCheck -= dt;
     if (this.sunCheck <= 0) {
       this.sunCheck = 0.12;
-      const blocked = this.context.physics.castRay(this.object.position, SUN_DIRECTION, 160, {
+      const sun = this.context.weather?.uniforms.uSunDirection.value ?? SUN_DIRECTION;
+      const blocked = this.context.physics.castRay(this.object.position, sun, 160, {
         solid: true,
         filterGroups: COLLISION_GROUPS.CAMERA_RAY_FILTER,
         excludeRigidBody: this.context.mech.getExcludeRigidBody(),
@@ -282,7 +289,8 @@ export class Cockpit {
       this.sunVisible = blocked ? 0 : 1;
     }
     const { uSunlight } = this.uniforms;
-    uSunlight.value = snap ? this.sunVisible : damp(uSunlight.value, this.sunVisible, 9, dt);
+    const sunlight = this.sunVisible * (this.context.weather?.sunlight ?? 1);
+    uSunlight.value = snap ? sunlight : damp(uSunlight.value, sunlight, 9, dt);
   }
 
   private updateReadings(dt: number, entered: boolean): void {

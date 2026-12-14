@@ -59,6 +59,8 @@ function makeMechState(x = 0, z = 0, hull = 100): MechState {
       { state: 'ready', anchor: [0, 0, 0] },
       { state: 'ready', anchor: [0, 0, 0] },
     ],
+    skid: 0,
+    minigun: { traverse: 0, elevation: 0, spin: 0, firing: false },
   };
 }
 

@@ -38,7 +38,7 @@ export function addSmoke(s: Scenery, time: { value: number }) {
     transparent: true,
     depthWrite: false,
     side: THREE.FrontSide,
-    uniforms: { field: { value: s.field }, clock: time },
+    uniforms: { field: { value: s.field }, clock: time, ...s.weather.uniforms },
     vertexShader: `
       uniform float clock;
       attribute vec3 seed;
@@ -56,6 +56,8 @@ export function addSmoke(s: Scenery, time: { value: number }) {
       }`,
     fragmentShader: `
       uniform sampler2D field;
+      uniform float uNight, uOvercast;
+      uniform vec3 uHorizonColor;
       uniform float clock;
       varying vec2 pt;
       varying vec3 info;
@@ -66,7 +68,8 @@ export function addSmoke(s: Scenery, time: { value: number }) {
         float a=density*(1.-smoothstep(.08,1.,info.x))*.54*smoothstep(0.,.07,info.x);
         float mist=1.-exp(-.000035*info.z*info.z);
         vec3 ash=mix(vec3(.045,.042,.041),vec3(.25,.218,.193),info.x+.21*pt.y+.29-cloud*.61);
-        gl_FragColor=vec4(mix(ash,vec3(.67,.5,.34),mist*.7),a*(1.-mist*.62));
+        ash*=mix(vec3(1.),vec3(.11,.16,.26),uNight);
+        gl_FragColor=vec4(mix(ash,uHorizonColor,mist*.7),a*(1.-mist*.62)*(1.-.4*uOvercast));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

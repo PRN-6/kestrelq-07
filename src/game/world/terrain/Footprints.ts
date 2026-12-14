@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { FootPlant } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
-import { randomStream, smooth, verge } from './Valley';
+import { randomStream, siteDistance, smooth, verge } from './Valley';
 
 const span = 32,
   ppm = 48,
@@ -23,7 +23,8 @@ export const TRACK_GLSL = /*glsl*/ `
 export function groundSoftness(x: number, z: number) {
   const washout = smooth((34 - Math.abs(z + 8)) / 9);
   const shoulder = smooth((verge(x, z) + 0.75) / 1.36);
-  return Math.max(shoulder, washout);
+  // Concrete takes no prints.
+  return Math.max(shoulder, washout) * smooth(siteDistance(x, z) / 2);
 }
 
 interface Stamp {

@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRoomRequest, memoryStore } from '../../api/rooms';
 import { AssetManager } from '@/game/core/AssetManager';
 import type { PeerLink } from '@/game/net/PeerLink';
+import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
 import { parseKestrel } from './parseKestrel';
 
 const store = memoryStore();
@@ -105,6 +107,7 @@ vi.mock('@/game/rendering/PostProcessing', () => ({
     isEnabled = false;
     isBloomEnabled = false;
     setActiveCamera = vi.fn();
+    setShockFronts = vi.fn();
     applyQualityConfig = vi.fn();
     setSize = vi.fn();
     render = vi.fn();
@@ -115,6 +118,8 @@ vi.mock('@/game/rendering/PostProcessing', () => ({
 import { GameEngine, type EngineSettingsPayload } from '@/game/core/GameEngine';
 
 const SETTINGS: EngineSettingsPayload = {
+  timeOfDay: 'day',
+  weather: 'clear',
   qualityPreset: 'high',
   resolutionScale: 1,
   exposure: 1,
@@ -133,30 +138,34 @@ const SETTINGS: EngineSettingsPayload = {
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
 
+/** Two engines that only lack a graphics card and a real network. */
+async function twoEngines(): Promise<{ host: GameEngine; guest: GameEngine }> {
+  vi.spyOn(AssetManager.prototype, 'loadGLTF').mockImplementation(parseKestrel);
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+    const parsed = JSON.parse(rawBody);
+    try {
+      const result = await handleRoomRequest(parsed, store);
+      return new Response(JSON.stringify(result), { status: 200 });
+    } catch (err: any) {
+      return new Response(JSON.stringify({ error: err.code ?? 'failed' }), {
+        status: err.status ?? 400,
+      });
+    }
+  });
+  const host = new GameEngine(document.createElement('div'), SETTINGS);
+  const guest = new GameEngine(document.createElement('div'), SETTINGS);
+  await Promise.all([host.initialize(), guest.initialize()]);
+  return { host, guest };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
 describe('GameEngine co-op session lifecycle', () => {
   it('connects host and guest engines, deploys together, keeps battle running on pause, resets, and cleans up on host leave', async () => {
-    const modelLoad = vi.spyOn(AssetManager.prototype, 'loadGLTF').mockImplementation(parseKestrel);
-    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
-    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-      const rawBody = typeof init?.body === 'string' ? init.body : '{}';
-      const parsed = JSON.parse(rawBody);
-      try {
-        const result = await handleRoomRequest(parsed, store);
-        return new Response(JSON.stringify(result), { status: 200 });
-      } catch (err: any) {
-        return new Response(JSON.stringify({ error: err.code ?? 'failed' }), {
-          status: err.status ?? 400,
-        });
-      }
-    });
-
-    const hostContainer = document.createElement('div');
-    const guestContainer = document.createElement('div');
-    const host = new GameEngine(hostContainer, SETTINGS);
-    const guest = new GameEngine(guestContainer, SETTINGS);
-
-    await Promise.all([host.initialize(), guest.initialize()]);
+    const { host, guest } = await twoEngines();
 
     const code = await host.createRoom('Alpha');
     expect(code).toHaveLength(5);
@@ -213,9 +222,78 @@ describe('GameEngine co-op session lifecycle', () => {
 
     host.dispose();
     guest.dispose();
-    fetchSpy.mockRestore();
-    modelLoad.mockRestore();
-    rafSpy.mockRestore();
-    cancelSpy.mockRestore();
-  }, 30000);
+  }, 60000);
+
+  it('fights one and the same siege on both machines, to the end and into the next round', async () => {
+    const { host, guest } = await twoEngines();
+    await guest.joinRoom(await host.createRoom('Alpha'), 'Bravo');
+    await flush();
+    host.deployRoom('siege');
+    await flush();
+    for (const engine of [host, guest]) {
+      expect(engine.battleMode).toBe('siege');
+      expect(engine.siegeInfo).toMatchObject({ phase: 'prepare', wave: 1, core: 1 });
+    }
+
+    const inner = (engine: GameEngine) => engine as any;
+    let now = 0;
+    const run = async (seconds: number) => {
+      for (const end = now + seconds * 1000; now < end;) {
+        now += 50;
+        inner(host).gameLoop.tick(now);
+        inner(guest).gameLoop.tick(now);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    };
+    await run(0.5);
+    // The guest must not start waves of its own accord: only the host's count matters.
+    inner(guest).siege.director.seconds = 0;
+    await run(1);
+    expect(guest.siegeInfo?.phase).toBe('prepare');
+
+    inner(host).siege.director.seconds = 0;
+    await run(5);
+    expect(host.siegeInfo?.phase).toBe('assault');
+    expect(guest.siegeInfo).toMatchObject({ phase: 'assault', hostiles: host.siegeInfo!.hostiles });
+    const fielded = inner(host).enemyUnits.flatMap((unit: any, i: number) =>
+      unit.stationed ? [i] : [],
+    );
+    expect(fielded.length).toBeGreaterThan(0);
+    for (const i of fielded) {
+      const [ours, theirs] = [host, guest].map((engine) => inner(engine).enemyUnits[i]);
+      expect(theirs.stationed).toBe(true);
+      const apart = [ours.position.x - theirs.position.x, ours.position.z - theirs.position.z];
+      expect(Math.hypot(...apart)).toBeLessThan(3);
+    }
+
+    // A shell seen by one player is seen by all, and so is the damage it does.
+    inner(host).siege.bombard(
+      inner(host).enemyUnits[fielded[0]],
+      new THREE.Vector3(PILOT_SPAWNS[0]!.x, 0, PILOT_SPAWNS[0]!.z - 40),
+    );
+    await run(0.1);
+    expect(inner(guest).siege.barrage.inFlight).toBe(1);
+    const { fortress } = inner(host).environment;
+    fortress.damage(fortress.core, 1200);
+    await run(0.6);
+    expect(guest.siegeInfo?.core).toBeCloseTo(0.6, 1);
+
+    fortress.damage(fortress.core, 9000);
+    await run(6.5);
+    expect(host.currentPhase).toBe('debrief');
+    expect(guest.currentPhase).toBe('debrief');
+    expect(guest.siegeInfo).toMatchObject({ phase: 'lost', core: 0 });
+
+    host.resetSandbox();
+    host.resume();
+    await run(0.6);
+    for (const engine of [host, guest]) {
+      expect(engine.currentPhase).toBe('playing');
+      expect(engine.siegeInfo).toMatchObject({ phase: 'prepare', wave: 1, core: 1 });
+    }
+    expect(inner(guest).enemyUnits.some((unit: any) => unit.stationed)).toBe(false);
+
+    host.dispose();
+    guest.dispose();
+  }, 60000);
 });

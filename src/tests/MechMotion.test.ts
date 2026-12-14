@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { KestrelRig, M1A4_URLS, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
+import { ProxyMovementSystem } from '@/game/systems/movement/ProxyMovementSystem';
 import { MechEffects } from '@/game/systems/animation/MechEffects';
 import { parseKestrel } from './parseKestrel';
 
@@ -77,7 +78,7 @@ describe('Mech movement and presentation', () => {
         expect(contacts).toBeGreaterThan(10);
         expect(drift).toBeLessThan(0.02);
         expect(twist).toBeLessThan(0.01);
-        const pairs = running ? ['FLFR', 'RLRR'] : ['FLRR', 'FRRL'];
+        const pairs = ['FLRR', 'FRRL'];
         expect(lifts.length).toBeGreaterThan(20);
         for (let i = 0; i < lifts.length; i += 2) {
           const pair = lifts.slice(i, i + 2).join('');
@@ -153,6 +154,62 @@ describe('Mech movement and presentation', () => {
       world.dispose();
     },
   );
+  it('skids to a halt on four braced feet and slides back from its own recoil', async () => {
+    const world = await PhysicsWorld.create();
+    world.createStaticGround(200, 200);
+    world.step(1 / 60);
+    const rig = new KestrelRig((await parseKestrel(M1A4_URLS[0]!)).scene);
+    const { rigidBody, collider } = world.createQuadrupedChassisBody({ x: 0, y: 1.34, z: 0 });
+    const move = new ProxyMovementSystem(world);
+    const gait = new QuadrupedLocomotionSystem(world, rigidBody);
+    const root = rig.root.position;
+    gait.reset(rig, root, 0);
+    let scrapes = 0;
+    gait.onFootSlide = () => scrapes++;
+    const run = (seconds: number, moveY: number, boostHeld: boolean) => {
+      let last = null as ReturnType<typeof move.step> | null;
+      let peak = 0;
+      for (let i = 0; i < seconds * 60; i++) {
+        last = move.step(
+          rigidBody,
+          collider,
+          { moveX: 0, moveY, boostHeld, jumpPressed: false, cameraYawRad: 0 },
+          1 / 60,
+        );
+        world.step(1 / 60);
+        const p = rigidBody.translation();
+        root.set(p.x, last.supportGroundY, p.z);
+        gait.update(rig, {
+          ...{ dt: 1 / 60, rootPosition: root, chassisYawRad: 0, grounded: last.grounded },
+          ...{ velocityX: last.velocityX, velocityZ: last.velocityZ, boosting: last.boosting },
+          ...{ yawRateRadPerSec: 0, terrainPitchDeg: 0, terrainRollDeg: 0, skid: last.skid },
+          ...{ forwardAccel: last.forwardAccel, lateralTurnAccel: last.lateralTurnAccel },
+          ...{ suspensionCompressionMeters: p.y - 1.34, landingImpactIntensity: 0 },
+        });
+        if (last.skid > 0.25) expect(gait.getFootWorldPosition('FL').y).toBeLessThan(0.5);
+        peak = Math.max(peak, last.skid);
+      }
+      return { speed: last!.planarSpeed, skid: peak };
+    };
+    expect(run(1.2, 1, true)).toMatchObject({ skid: 0 });
+    const released = root.z;
+    const stop = run(1.4, 0, false);
+    expect(stop.skid).toBeGreaterThan(0.8);
+    expect(stop.speed).toBeLessThan(0.3);
+    // Far enough to read as a slide, short enough to stay in control.
+    expect(released - root.z).toBeGreaterThan(2.5);
+    expect(released - root.z).toBeLessThan(7);
+    expect(scrapes).toBeGreaterThan(12);
+    expect(gait.getSteppingLegsCount()).toBe(0);
+
+    const before = root.z;
+    move.applyRecoilImpulse(rigidBody, 0, 0, -1);
+    const kick = run(1, 0, false);
+    expect(kick.skid).toBeGreaterThan(0.3);
+    expect(root.z - before).toBeGreaterThan(0.4);
+    expect(root.z - before).toBeLessThan(1.4);
+    world.dispose();
+  });
   it('keeps a fast airborne fold synchronized with the chassis', async () => {
     const world = await PhysicsWorld.create();
     const rig = new KestrelRig((await parseKestrel(M1A4_URLS[0]!)).scene);
@@ -193,14 +250,18 @@ describe('Mech movement and presentation', () => {
     const group = new THREE.Group(),
       fx = new MechEffects(group);
     const [smoke, shine] = group.children;
+    const haze = group.getObjectByName('Gun smoke and blast dust');
     const p = new THREE.Vector3();
     fx.burst(p, new THREE.Vector3(0, 0, -1));
     expect(shine!.visible).toBe(true);
-    fx.update(0.2);
+    fx.update(0.3);
     expect(shine!.visible).toBe(false);
-    expect(smoke!.visible).toBe(true);
+    // Gun smoke hangs about long after the flash, then clears completely.
+    expect(haze!.visible).toBe(true);
     fx.update(1);
-    expect(smoke!.visible).toBe(false);
+    expect(haze!.visible).toBe(true);
+    for (let i = 0; i < 20; i++) fx.update(1);
+    expect(haze!.visible).toBe(false);
     fx.footfall(p, 0, 0, 0.88);
     expect(smoke!.visible).toBe(true);
     fx.reset();

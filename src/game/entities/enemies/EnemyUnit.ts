@@ -3,16 +3,17 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import type { EnemyUnitEntity } from '@/game/entities/enemies/EnemyRegistry';
 import type { LegionUnitSpec } from '@/game/entities/enemies/LegionCatalog';
-import { LegionAwareness } from './LegionAwareness';
+import { LegionAwareness, type LegionTarget } from './LegionAwareness';
 import { LegionCollapse } from '@/game/entities/enemies/LegionCollapse';
 import type { UnitState } from '@/game/net/messages';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { LegionDetail } from '@/game/entities/enemies/LegionDetail';
 import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
 import { LegionRig } from '@/game/entities/enemies/LegionRig';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { LegionLocomotionSystem } from '@/game/systems/locomotion/LegionLocomotionSystem';
-import { randomStream } from '@/game/world/terrain/Valley';
+import { heightAt, randomStream } from '@/game/world/terrain/Valley';
 import type { EnemyThreatLevel, Vector3Snapshot } from '@/types/engine';
 import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
 
@@ -24,6 +25,24 @@ export interface EnemyUnitSpawnConfig {
   readonly patrolPoints?: readonly Vector3Snapshot[];
   readonly threat?: EnemyThreatLevel;
   readonly area?: string;
+}
+
+/** What a commander wants a machine to do, instead of walking its patrol. */
+export interface MarchOrders {
+  /** Corners still to walk around, the next one first. */
+  path: { readonly x: number; readonly z: number }[];
+  /** Multiplies the walking speed. */
+  pace: number;
+  /** What to shoot at. Its coordinates may keep changing. */
+  target: LegionTarget | null;
+  /** Keeps walking while the gun charges. */
+  shootOnMove: boolean;
+  /** Turns the hull to the target instead of the way it walks. */
+  faceTarget: boolean;
+  /** Sideways velocity on top of the march, to dodge or to keep apart. */
+  readonly nudge: { x: number; z: number };
+  /** Raises the gun this far, in degrees, for firing over the horizon. */
+  elevation: number | null;
 }
 
 export class EnemyUnit implements EnemyUnitEntity {
@@ -38,7 +57,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   /** Fires once, when a destroyed machine's hull reaches the ground. */
   onCrash?: () => void;
   readonly awareness: LegionAwareness;
-  onAttack?: (contact: LegionAwareness, source: RAPIER.RigidBody) => void;
+  onAttack?: (contact: LegionAwareness, source: RAPIER.RigidBody, muzzle: THREE.Vector3) => void;
 
   private readonly physicsWorld: PhysicsWorld;
   private readonly physicsBody: CreatedPhysicsBody;
@@ -46,11 +65,17 @@ export class EnemyUnit implements EnemyUnitEntity {
   private readonly patrolPoints: readonly Vector3Snapshot[];
   private readonly initialSpawn: Vector3Snapshot;
   private readonly initialYawRad: number;
+  /** Set while a commander leads this machine. */
+  orders: MarchOrders | null = null;
+  private onField = true;
+  private deployments = 0;
   private readonly getPlayerPosition: (from?: Vector3Snapshot) => Vector3Snapshot | null;
 
   private readonly prevPhysicsPos = new THREE.Vector3();
   private readonly currPhysicsPos = new THREE.Vector3();
   private readonly interpolatedPos = new THREE.Vector3();
+
+  private readonly muzzlePoint = new THREE.Vector3();
 
   private remoteControlled = false;
   private remoteAlert = 0;
@@ -77,6 +102,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   private readonly maxIntegrity: number;
   private integrity: number;
   private collapse: LegionCollapse | null = null;
+  private readonly detail: LegionDetail;
   private wreckAge = 0;
   /** Recoil of the whole chassis after a hit, in degrees of pitch and roll. */
   private readonly flinch = { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 };
@@ -111,6 +137,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.object3D = this.rig.root;
     this.object3D.name = `Enemy_${config.instanceId}`;
     this.finish = new LegionFinish(this.rig.meshes, this.threat === 'hard');
+    this.detail = new LegionDetail(this.rig.meshes);
     // Hydraulic rods are too thin to notice in a puddle's reflection.
     for (const mesh of this.rig.meshes)
       if (/Cylinder|Piston/.test(mesh.name)) mesh.layers.set(GROUND_COVER_LAYER);
@@ -158,7 +185,25 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   get active(): boolean {
-    return !this.disposed && !this.isDestroyed;
+    return !this.disposed && this.onField && !this.isDestroyed;
+  }
+
+  /** False while the machine is held in reserve, unseen and untouchable. */
+  get stationed(): boolean {
+    return this.onField;
+  }
+
+  /** Counts deployments, so every player agrees on which life this is. */
+  get tour(): number {
+    return this.deployments;
+  }
+
+  get speedMps(): number {
+    return Math.hypot(this.velocityX, this.velocityZ);
+  }
+
+  get position(): Vector3Snapshot {
+    return this.physicsBody.rigidBody.translation();
   }
 
   get isDestroyed(): boolean {
@@ -208,6 +253,8 @@ export class EnemyUnit implements EnemyUnitEntity {
           ? 0
           : 0.4 + 0.6 * this.awareness.charge,
       integrity: this.integrity,
+      tour: this.deployments,
+      stationed: this.onField,
     };
   }
 
@@ -233,12 +280,16 @@ export class EnemyUnit implements EnemyUnitEntity {
     return out;
   }
 
+  getMuzzlePosition(out: THREE.Vector3): THREE.Vector3 {
+    return this.rig.muzzleAnchor?.getWorldPosition(out) ?? this.getCorePosition(out);
+  }
+
   /**
    * Removes structural strength. Returns true on the shot that destroys the
    * machine; it then collapses where it stands and stays there as a wreck.
    */
   takeDamage(amount: number, push: THREE.Vector3): boolean {
-    if (this.disposed || this.isDestroyed || amount <= 0) return false;
+    if (!this.active || amount <= 0) return false;
     this.integrity = Math.max(0, this.integrity - amount);
     this.applyHitFlinch(amount, push);
     if (!this.isDestroyed) return false;
@@ -248,7 +299,7 @@ export class EnemyUnit implements EnemyUnitEntity {
 
   /** Applies authoritative damage received from the host in co-op. */
   applyNetworkHit(amount: number, remaining: number, push: THREE.Vector3): boolean {
-    if (this.disposed || this.isDestroyed) return false;
+    if (!this.active) return false;
     this.integrity = Math.max(0, Math.min(this.integrity, remaining));
     this.applyHitFlinch(amount, push);
     if (!this.isDestroyed) return false;
@@ -258,7 +309,17 @@ export class EnemyUnit implements EnemyUnitEntity {
 
   /** Updates a guest-side unit from a host Legion snapshot. Returns true if it newly collapsed. */
   applyNetworkState(state: UnitState): boolean {
-    if (this.disposed) return false;
+    // A snapshot of an earlier deployment may still be on its way.
+    if (this.disposed || state.tour < this.deployments) return false;
+    if (!state.stationed) {
+      this.deployments = state.tour;
+      if (this.onField) this.withdraw();
+      return false;
+    }
+    if (state.tour > this.deployments || !this.onField) {
+      this.deploy(state, state.yaw);
+      this.deployments = state.tour;
+    }
     const firstSnapshot = !this.hasRemoteState;
     if (firstSnapshot && !this.isDestroyed) {
       this.hasRemoteState = true;
@@ -316,6 +377,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
     this.velocityX = this.velocityZ = this.yawRate = 0;
     this.wreckAge = 0;
+    this.detail.restore();
     this.collapse = new LegionCollapse({
       rig: this.rig,
       hullRadius: this.spec.hullRadius,
@@ -329,7 +391,39 @@ export class EnemyUnit implements EnemyUnitEntity {
     });
   }
 
+  /** Back to its own post and patrol, as at the start of a free deployment. */
   resetToSpawn(): void {
+    this.deployments = 0;
+    this.orders = null;
+    this.awareness.standDown();
+    this.station(this.initialSpawn, this.initialYawRad);
+  }
+
+  /** Enters the field at a point, fully repaired. */
+  deploy(at: { readonly x: number; readonly z: number }, yawRad: number): void {
+    this.deployments += 1;
+    this.awareness.standDown();
+    // Cannon shells of an assault fly faster than a sentry's bolts.
+    this.awareness.pulseSpeed *= 1 + this.awareness.weight * 0.55;
+    this.station({ x: at.x, y: heightAt(at.x, at.z), z: at.z }, yawRad);
+  }
+
+  /** Leaves the field until the next deployment. */
+  withdraw(): void {
+    this.onField = false;
+    this.orders = null;
+    this.awareness.reset();
+    this.velocityX = this.velocityZ = this.yawRate = 0;
+    this.remoteAlert = 0;
+    this.object3D.visible = false;
+    this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, false);
+    this.physicsBody.rigidBody.setEnabled(false);
+  }
+
+  private station(spawn: Vector3Snapshot, yawRad: number): void {
+    this.onField = true;
+    this.object3D.visible = true;
+    this.physicsBody.rigidBody.setEnabled(true);
     this.integrity = this.maxIntegrity;
     this.collapse = null;
     this.wreckAge = 0;
@@ -347,7 +441,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       true,
     );
     const startHit = this.physicsWorld.castRay(
-      { x: this.initialSpawn.x, y: this.initialSpawn.y + 8, z: this.initialSpawn.z },
+      { x: spawn.x, y: spawn.y + 8, z: spawn.z },
       { x: 0, y: -1, z: 0 },
       24,
       {
@@ -356,11 +450,11 @@ export class EnemyUnit implements EnemyUnitEntity {
         excludeRigidBody: this.physicsBody.rigidBody,
       },
     );
-    const groundY = startHit ? startHit.point.y : this.initialSpawn.y;
+    const groundY = startHit ? startHit.point.y : spawn.y;
     const bodyPos = {
-      x: this.initialSpawn.x,
+      x: spawn.x,
       y: groundY + this.spec.chassisRideHeight,
-      z: this.initialSpawn.z,
+      z: spawn.z,
     };
 
     this.physicsBody.rigidBody.setTranslation(bodyPos, true);
@@ -368,7 +462,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.prevPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
     this.currPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
 
-    this.yawRad = this.initialYawRad;
+    this.yawRad = yawRad;
     this.yawRate = 0;
     this.velocityX = 0;
     this.velocityZ = 0;
@@ -393,7 +487,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   fixedUpdate(fixedDt: number): void {
-    if (this.disposed || this.isDestroyed) {
+    if (!this.active) {
       return;
     }
 
@@ -505,12 +599,20 @@ export class EnemyUnit implements EnemyUnitEntity {
     );
 
     const contact = this.awareness;
-    const player = this.getPlayerPosition(pos);
+    const { orders } = this;
+    const player = orders ? orders.target : this.getPlayerPosition(pos);
     if (contact.step(fixedDt, this.physicsWorld, this.physicsBody.rigidBody, this.yawRad, player)) {
-      this.onAttack?.(contact, this.physicsBody.rigidBody);
+      this.onAttack?.(
+        contact,
+        this.physicsBody.rigidBody,
+        this.getMuzzlePosition(this.muzzlePoint),
+      );
     }
     this.turretYawDeg = radToDeg(contact.yaw);
-    this.turretPitchDeg = radToDeg(contact.pitch);
+    this.turretPitchDeg =
+      orders?.elevation != null
+        ? damp(this.turretPitchDeg, orders.elevation, 2.2, fixedDt)
+        : radToDeg(contact.pitch);
 
     // The small runner must close to contact range. Hard units patrol faster and keep moving during search.
     let wishX = 0;
@@ -520,7 +622,11 @@ export class EnemyUnit implements EnemyUnitEntity {
     const hold = isHard
       ? contact.state === 'charging'
       : contact.state === 'charging' || contact.state === 'search';
-    if (this.spec.id === 'mine' && contact.state === 'tracking' && player) {
+    if (orders) {
+      const wish = this.march(orders, pos, contact.state === 'charging', fixedDt);
+      wishX = wish.x;
+      wishZ = wish.z;
+    } else if (this.spec.id === 'mine' && contact.state === 'tracking' && player) {
       const { x, z } = contact.direction;
       const prevYaw = this.yawRad;
       this.yawRad = dampAngleRadians(prevYaw, Math.atan2(-x, -z), isHard ? 7 : 5, fixedDt);
@@ -568,8 +674,49 @@ export class EnemyUnit implements EnemyUnitEntity {
     );
   }
 
+  /** Follows the commander's path and returns the velocity to aim for. */
+  private march(
+    orders: MarchOrders,
+    pos: Vector3Snapshot,
+    charging: boolean,
+    dt: number,
+  ): { x: number; z: number } {
+    const { path, target, nudge } = orders;
+    while (path.length && Math.hypot(path[0]!.x - pos.x, path[0]!.z - pos.z) < 1.5) path.shift();
+    const next = charging && !orders.shootOnMove ? undefined : path[0];
+    let x = 0;
+    let z = 0;
+    if (next) {
+      const dx = next.x - pos.x,
+        dz = next.z - pos.z,
+        length = Math.hypot(dx, dz);
+      const speed = this.spec.patrolSpeedMps * orders.pace;
+      x = (dx / length) * speed;
+      z = (dz / length) * speed;
+    }
+    let heading: number | null = null;
+    if (target && (orders.faceTarget || !next))
+      heading = Math.atan2(pos.x - target.x, pos.z - target.z);
+    else if (next) heading = Math.atan2(-x, -z);
+    if (heading !== null) {
+      const before = this.yawRad;
+      const rate = this.spec.massKg > 4000 ? 2.1 : 4.6;
+      this.yawRad = dampAngleRadians(before, heading, rate, dt);
+      this.yawRate = wrapAngleRadians(this.yawRad - before) / dt;
+    }
+    return { x: x + nudge.x, z: z + nudge.z };
+  }
+
+  /** Spends fewer triangles on machines that are far from the camera. */
+  viewFrom(camera: Vector3Snapshot): void {
+    if (this.disposed || !this.onField) return;
+    const { x, y, z } = this.object3D.position;
+    const distance = Math.hypot(camera.x - x, camera.y - y, camera.z - z);
+    this.detail.view(Math.max(1, distance - this.spec.hullRadius));
+  }
+
   update(dt: number, interpolationAlpha: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.onField) {
       return;
     }
     this.updateFinish(dt);
@@ -679,6 +826,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.disposed = true;
     this.awareness.reset();
     this.onAttack = undefined;
+    this.detail.dispose();
     this.finish.dispose();
     this.physicsWorld.removeRigidBody(this.physicsBody.rigidBody);
     this.object3D.parent?.remove(this.object3D);

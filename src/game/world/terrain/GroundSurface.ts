@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { HALF, RING_ROADS, SIZE } from './Valley';
 import { Footprints, TRACK_GLSL } from './Footprints';
+import type { Weather } from '@/game/rendering/Weather';
+import { RIPPLES_GLSL } from './Ripples';
+import { cell, cells, type GridRegion, type TerrainRelief } from './TerrainRelief';
 
 // Each 96 m tile has its own 16-bit index buffer and culling bounds.
-export const cell = 1.5;
-export const cells = SIZE / cell;
 const tileCells = 64;
 const tileCount = cells / tileCells;
 const patchCells = 12;
@@ -26,7 +27,10 @@ export const HEIGHT_GLSL = /*glsl*/ `
 `;
 
 export const FIELD_GLSL = /*glsl*/ `
- uniform sampler2D valleyField;
+ uniform sampler2D valleyField, craterMap;
+ vec3 craterAt(vec2 p) {
+   return texture2D(craterMap, (p + ${HALF}. + ${cell * 0.5}) / ${SIZE + cell}).rgb;
+ }
  vec2 roadOffset(vec2 p){
    return vec2(p.x-14.*smoothstep(12.,67.,abs(p.y))*sin(.039*p.y),p.y-39.-10.*sin(p.x*.046));
  }
@@ -81,7 +85,11 @@ const head =
   packed +
   FIELD_GLSL +
   TRACK_GLSL +
+  RIPPLES_GLSL +
   /*glsl*/ `
+ uniform float uWet;
+ uniform sampler2D uCover;
+ uniform vec3 uHorizonColor, uZenithColor;
  uniform float scansReady;
  uniform sampler2D mudColor,mudNormal;
  uniform sampler2D grassColor,tarColor,litterColor;
@@ -98,6 +106,8 @@ const surface = /*glsl*/ `
  vec3 broad=texture2D(valleyField,p*.018).rgb;
  vec3 patchNoise=texture2D(valleyField,p*.123).rgb;
  vec3 grit=texture2D(valleyField,p*.53).rgb;
+ vec3 scar=craterAt(p);
+ float disturbed=smoothstep(.08,.72,scar.r+(grit.r-.5)*.26+(patchNoise.b-.5)*.28)*smoothstep(0.,.15,scar.r);
  float density=densityAt(p);
  float wear=(patchNoise.r-.5)*1.21+(grit.g-.5)*.3+(grit.b-.5)*.15;
  vec2 roadPos=roadOffset(p);
@@ -108,6 +118,8 @@ const surface = /*glsl*/ `
  float washout=(1.-smoothstep(25.,34.,abs(p.y+8.)+wear*5.))*(1.-smoothstep(55.,95.,abs(p.x)));
  float tar=(1.-smoothstep(-.89,-.18,edge))*paving*(1.-washout);
  float turf=smoothstep(-.23,2.14,edge)*smoothstep(.14,.52,density+wear*.21);
+ tar*=1.-disturbed;
+ turf*=1.-disturbed;
  float rut=abs(abs(x+.22*sin(p.y*.64)+.08*wear)-1.94);
  float lane=(1.-smoothstep(.09,.68,rut+wear*.53))*washout;
  float ridge=1.-smoothstep(.06,.31,abs(rut-.63)+wear*.08);
@@ -124,7 +136,7 @@ const surface = /*glsl*/ `
  vec2 debrisUV=mat2(.82,.572,-.572,.82)*terrainUV*.493;
  float soilHeight=texture(materialLayers,vec3(mudUV,6.)).r;
  float litter=smoothstep(.48,.67,patchNoise.r*.39+broad.r*.61+grit.g*.046);
- float leafWeight=clamp(litter*.77+.29*turf,0.,1.);
+ float leafWeight=clamp(litter*.77+.29*turf,0.,1.)*(1.-disturbed);
  vec3 earth=texture2D(mudColor,mudUV).rgb*vec3(.89,.76,.59);
  vec3 leaves=texture2D(litterColor,debrisUV).rgb*vec3(.84,.78,.61);
  vec3 sod=texture2D(grassColor,turfUV).rgb*vec3(.83,.74,.45);
@@ -151,6 +163,11 @@ const surface = /*glsl*/ `
  float ao=mix(.25,1.,props.r);
  base*=ao*(.69+broad.r*.52+patchNoise.g*.13)*(1.-.36*turf);
  base=mix(mix(vec3(.121,.072,.039),vec3(.071,.087,.032),turf),base,scansReady);
+ // Damp, dark cuts fade through the broken lip into undisturbed ground.
+ vec3 broken=base*vec3(1.16,.96,.82)*(.72+grit.b*.56);
+ broken*=1.-.72*scar.g+.36*scar.b;
+ base=mix(base,broken,disturbed);
+ slope*=1.+disturbed*.46+scar.b*.61;
  // Water pools in hollows and worn ruts. Submerged clods lose their high frequency normal.
  float openness=(1.-turf*.89)*(1.-tar*.85);
  float moisture=clamp(.29+(broad.r-.4)*.91+lane*.41-vField.y*.28+washout*.184,0.,1.);
@@ -159,6 +176,17 @@ const surface = /*glsl*/ `
  float pool=smoothstep(.776,.876,moisture+low)*openness;
  pool*=1.-smoothstep(.12,.38,length(vec2(dFdx(vField.y),dFdy(vField.y))));
  float wet=clamp((moisture+.21*low)*openness+mark.r*.67,0.,1.);
+ // The road takes on a thin film first. Water collects in worn patches
+ // and depressions as the shower continues. Roofs keep the ground dry.
+ float roof=texture2D(uCover,p/${SIZE}.+.5).r*127.5-8.;
+ float exposed=step(roof,vField.y+.1);
+ float film=uWet*exposed;
+ float basin=.53*patchNoise.r+.27*grit.g+.2*broad.r;
+ float flatness=smoothstep(.976,.999,dot(normalize(vNormal),viewMatrix[1].xyz));
+ float standing=film*flatness*(1.-.91*turf)*smoothstep(.52,.61,basin+.16*film-.1*soilHeight+.11*lane);
+ // Sloped crater walls drain while rain gathers on the floor.
+ pool=mix(max(pool,standing),film*smoothstep(.43,.81,scar.g+.09*(grit.r-.5)),disturbed);
+ wet=mix(wet,1.,film*(1.-.35*turf));
  pool*=1.-mark.a*.89;
  base*=1.-.51*wet;
  base*=1.-lane*.29+.12*ridge*washout;
@@ -167,9 +195,17 @@ const surface = /*glsl*/ `
  base*=1.-mark.r*.81+mark.g*.91;
  base=mix(base,vec3(.043,.025,.012),tar*mark.b*.82);
  diffuseColor.rgb=base;
- // Cool light from the open sky becomes visible at grazing angles on puddles.
- float skyFresnel=.017+.137*pow(1.-clamp(eye.y,0.,1.),4.);
- totalEmissiveRadiance+=vec3(.52,.65,.78)*skyFresnel*pool;
+ vec3 rings=vec3(0.);
+ float nearWater=1.-smoothstep(8.,25.,length(cameraPosition-vField));
+ if (uRain>0. && nearWater>0.) rings=rainRipples(p)*nearWater*exposed;
+ vec2 ripple=vec2(patchNoise.g-.5,grit.g-.5)*.031+rings.xy*.14;
+ // Perturb the reflected sky and the specular lobe with the same waves.
+ vec3 waterNormal=normalize(vec3(ripple.x,1.,-ripple.y));
+ float grazing=1.-clamp(dot(eye,waterNormal),0.,1.);
+ float skyFresnel=.021+.43*pow(grazing,5.);
+ vec3 reflectedSky=mix(uHorizonColor,uZenithColor,smoothstep(0.,.85,reflect(-eye,waterNormal).y));
+ totalEmissiveRadiance+=reflectedSky*skyFresnel*max(pool,film*(.16+.32*tar));
+ totalEmissiveRadiance+=uHorizonColor*rings.z*(.12+.45*pool);
  float groundRough=mix(clamp(props.g*.83+.17,.51,.99),.315,wet);
  groundRough=mix(groundRough,.125,pool);
  // Central differences in world metres keep tread bevels stable as the camera turns.
@@ -179,7 +215,6 @@ const surface = /*glsl*/ `
    grad=vec2(pressureHeight(imprint(p+t))-pressureHeight(imprint(p-t)),
              pressureHeight(imprint(p+t.yx))-pressureHeight(imprint(p-t.yx)))*17.;
  }
- vec2 ripple=vec2(patchNoise.g-.5,grit.g-.5)*.031;
  slope=mix(slope*(.94+.36*wet)*(1.-mark.r*.83),ripple,pool);
  vec3 worldBump=vec3(slope.x-grad.x,0.,-slope.y-grad.y);
 `;
@@ -187,6 +222,8 @@ const surface = /*glsl*/ `
 export class GroundSurface {
   readonly tracks = new Footprints();
   readonly grid: THREE.DataTexture;
+  readonly scars: THREE.DataTexture;
+  private readonly tiles: THREE.BufferGeometry[] = [];
   readonly detail: THREE.Mesh;
   readonly base = new THREE.Group();
   private readonly uniforms: Record<string, THREE.IUniform> = {};
@@ -197,34 +234,22 @@ export class GroundSurface {
   private disposed = false;
   private readonly origin = new THREE.Vector2(Infinity, Infinity);
 
-  constructor(heights: Float32Array, field: THREE.DataTexture) {
-    // Physics stores columns along Z. The shader samples with X across each row.
-    // Compute normals over the whole grid so adjacent tiles share edge lighting.
+  constructor(
+    private readonly relief: TerrainRelief,
+    field: THREE.DataTexture,
+    readonly weather: Weather,
+    cover: THREE.Texture,
+  ) {
     const n = cells + 1;
-    const data = new Float32Array(n * n * 4);
-    const normal = new THREE.Vector3();
-    for (let x = 0; x <= cells; x++) {
-      for (let z = 0; z <= cells; z++) {
-        const k = x * n + z;
-        const dx = heights[x ? k - n : k]! - heights[x < cells ? k + n : k]!;
-        const dz = heights[z ? k - 1 : k]! - heights[z < cells ? k + 1 : k]!;
-        normal.set(dx, 2 * cell, dz).normalize();
-        const offset = (z * n + x) * 4;
-        data[offset] = heights[k]!;
-        normal.toArray(data, offset + 1);
-      }
-    }
-    this.grid = new THREE.DataTexture(
-      data,
-      cells + 1,
-      cells + 1,
-      THREE.RGBAFormat,
-      THREE.FloatType,
-    );
-    this.grid.needsUpdate = true;
+    const data = relief.samples;
+    this.grid = relief.grid;
+    this.scars = relief.scars;
     this.uniforms = {
+      ...weather.uniforms,
+      uCover: { value: cover },
       valleyField: { value: field },
       reliefGrid: { value: this.grid },
+      craterMap: { value: this.scars },
       tracks: { value: this.tracks.map },
       tracksCenter: { value: this.tracks.center },
       scansReady: this.ready,
@@ -294,6 +319,7 @@ export class GroundSurface {
             normals.setXYZ(i, data[offset + 1]!, data[offset + 2]!, data[offset + 3]!);
           }
         }
+        this.tiles.push(geometry);
         this.indices.push(geometry.index!.setUsage(THREE.DynamicDrawUsage));
         const tile = new THREE.Mesh(geometry, material);
         tile.receiveShadow = true;
@@ -308,6 +334,32 @@ export class GroundSurface {
     this.detail.name = 'Deformable mud';
     this.detail.receiveShadow = true;
     this.follow(0, 0);
+  }
+
+  /** Publish changed vertices on both sides of any shared tile edge. */
+  refresh({ x0, x1, z0, z1 }: GridRegion) {
+    const data = this.relief.samples;
+    for (let row = 0; row < tileCount; row++) {
+      const v = row * tileCells;
+      if (v > z1 || v + tileCells < z0) continue;
+      for (let col = 0; col < tileCount; col++) {
+        const u = col * tileCells;
+        if (u > x1 || u + tileCells < x0) continue;
+        const tile = this.tiles[row * tileCount + col]!;
+        const pts = tile.getAttribute('position');
+        const normals = tile.getAttribute('normal');
+        for (let z = Math.max(z0, v); z <= Math.min(z1, v + tileCells); z++) {
+          for (let x = Math.max(x0, u); x <= Math.min(x1, u + tileCells); x++) {
+            const k = (z - v) * (tileCells + 1) + x - u;
+            const offset = (z * (cells + 1) + x) * 4;
+            pts.setY(k, data[offset]!);
+            normals.setXYZ(k, data[offset + 1]!, data[offset + 2]!, data[offset + 3]!);
+          }
+        }
+        pts.needsUpdate = normals.needsUpdate = true;
+        tile.computeBoundingSphere();
+      }
+    }
   }
 
   private material(detail: boolean) {
@@ -392,7 +444,7 @@ export class GroundSurface {
   }
   dispose() {
     this.disposed = true;
-    this.grid.dispose();
+
     this.tracks.dispose();
     for (const t of this.textures) t.dispose();
   }

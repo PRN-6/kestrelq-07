@@ -4,8 +4,11 @@ import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { disposeObject3D } from '@/utils/dispose';
 import { fieldMap, HALF, heightAt, noise, ridgeHeight, SIZE } from './Valley';
-import { GroundSurface, cell, cells } from './GroundSurface';
+import { GroundSurface } from './GroundSurface';
+import { TerrainRelief, cell, cells, type GridRegion } from './TerrainRelief';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { Weather } from '@/game/rendering/Weather';
+import { Rain, RainCover } from '../environments/Rain';
 import { litter } from './Litter';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AlderBend, bankColliders, placement } from '../roadside/AlderBend';
@@ -15,11 +18,21 @@ import { Grass } from './Grass';
 import { MudSpray } from './Footprints';
 import type { FootPlant } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
 
+// Powers of two keep Rapier rays accurate on heightfield grid lines.
+const divisions = 256;
+const span = divisions * cell;
+const patchScale = { x: span, y: 1, z: span };
+const patchFlags = RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES;
+
 export class SandboxTerrain {
+  private readonly relief = new TerrainRelief();
+  private readonly patches: { u: number; v: number; collider: RAPIER.Collider }[] = [];
   readonly group = new THREE.Group();
   private readonly field = fieldMap();
   readonly surface: GroundSurface;
   readonly grass: Grass;
+  readonly rain: Rain;
+  readonly cover = new RainCover();
   private readonly spray = new MudSpray();
   private readonly bank?: AlderBend;
   private ecosystem?: RoadsideEcosystem;
@@ -29,39 +42,24 @@ export class SandboxTerrain {
   constructor(
     scene: THREE.Scene,
     private readonly physicsWorld: PhysicsWorld,
+    readonly weather = new Weather(),
   ) {
     this.group.name = 'Vesper Crossing • valley floor';
-    // Rapier heightfields store columns contiguously. Use the same samples and
-    // triangle diagonal for the ground tiles, close-up detail and contact rays.
-    const n = cells + 1;
-    const heights = new Float32Array(n * n);
-    for (let x = 0; x < n; x++) {
-      for (let z = 0; z < n; z++) heights[x * n + z] = heightAt(x * cell - HALF, z * cell - HALF);
-    }
     const world = physicsWorld.world;
     this.body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    // Use a power of two cells per heightfield. Rapier normalizes the ray
-    // coordinates to the field width and can miss exact grid lines otherwise.
-    const divisions = 256;
-    const span = divisions * cell;
-    const samples = new Float32Array((divisions + 1) ** 2);
     for (let u = 0; u < cells; u += divisions) {
       for (let v = 0; v < cells; v += divisions) {
-        for (let i = 0; i <= divisions; i++) {
-          const offset = (u + i) * n + v;
-          samples.set(heights.subarray(offset, offset + divisions + 1), i * (divisions + 1));
-        }
         const surface = RAPIER.ColliderDesc.heightfield(
           divisions,
           divisions,
-          samples,
-          { x: span, y: 1, z: span },
-          RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES,
+          this.relief.patch(u, v, divisions),
+          patchScale,
+          patchFlags,
         )
           .setTranslation(u * cell - HALF + span / 2, 0, v * cell - HALF + span / 2)
           .setCollisionGroups(COLLISION_GROUPS.TERRAIN)
           .setFriction(0.84);
-        world.createCollider(surface, this.body);
+        this.patches.push({ u, v, collider: world.createCollider(surface, this.body) });
       }
     }
     for (const s of [-1, 1]) {
@@ -75,7 +73,9 @@ export class SandboxTerrain {
         );
       }
     }
-    this.surface = new GroundSurface(heights, this.field);
+    this.surface = new GroundSurface(this.relief, this.field, weather, this.cover.texture);
+    this.rain = new Rain(weather, this.surface.grid, this.cover);
+    this.group.add(this.rain.mesh);
     this.grass = new Grass(this.surface, this.field);
     this.group.add(this.surface.base, this.surface.detail, this.spray.mesh, this.grass.mesh);
     const scatter = [true, false].map((leaf) =>
@@ -85,6 +85,7 @@ export class SandboxTerrain {
     if (typeof CanvasRenderingContext2D !== 'undefined') {
       this.bankPromise = loadRoadsideBank('/assets/roadside/bank.glb');
       this.bank = new AlderBend({
+        weather,
         heightAt,
         tracks: this.surface.tracks,
         bankPromise: this.bankPromise,
@@ -112,6 +113,7 @@ export class SandboxTerrain {
       return;
     }
     this.ecosystem = new RoadsideEcosystem({
+      weather: this.weather,
       heightAt,
       isClearOfScenery,
       physicsWorld: this.physicsWorld,
@@ -119,6 +121,23 @@ export class SandboxTerrain {
       bankPromise: this.bankPromise,
     });
     this.group.add(this.ecosystem.root);
+  }
+
+  crater(point: THREE.Vector3, size: number) {
+    this.syncRelief(this.relief.carve(point, size));
+  }
+
+  private syncRelief(area?: GridRegion) {
+    if (!area) return;
+    this.surface.refresh(area);
+    for (const { u, v, collider } of this.patches) {
+      if (area.x1 < u || area.z1 < v || area.x0 > u + divisions || area.z0 > v + divisions)
+        continue;
+      const samples = this.relief.patch(u, v, divisions);
+      collider.setShape(
+        new RAPIER.Heightfield(divisions, divisions, samples, patchScale, patchFlags),
+      );
+    }
   }
 
   plant(contact: FootPlant) {
@@ -133,6 +152,7 @@ export class SandboxTerrain {
     this.ecosystem?.plant(contact);
   }
   update(position: THREE.Vector3, dt: number) {
+    this.rain.update();
     this.surface.follow(position.x, position.z);
     this.grass.update(position.x, position.z, dt);
     this.spray.update(dt);
@@ -140,6 +160,7 @@ export class SandboxTerrain {
     this.ecosystem?.update(position, dt);
   }
   reset() {
+    this.syncRelief(this.relief.reset());
     this.surface.tracks.reset();
     this.spray.reset();
     this.bank?.reset();
@@ -262,9 +283,11 @@ export class SandboxTerrain {
     this.group.removeFromParent();
     this.physicsWorld.removeRigidBody(this.body);
     this.field.dispose();
+    this.cover.texture.dispose();
     this.bank?.dispose();
     this.ecosystem?.dispose();
     this.surface.dispose();
+    this.relief.dispose();
     this.spray.mesh.dispose();
     disposeObject3D(this.group);
   }

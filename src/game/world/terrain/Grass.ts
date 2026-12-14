@@ -58,8 +58,11 @@ export class Grass {
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, {
         windTime: this.clock,
+        uNight: surface.weather.uniforms.uNight,
+        uRain: surface.weather.uniforms.uRain,
         fieldCenter: { value: this.focus },
         reliefGrid: { value: surface.grid },
+        craterMap: { value: surface.scars },
         tracks: { value: surface.tracks.map },
         tracksCenter: { value: surface.tracks.center },
         valleyField: { value: field },
@@ -72,6 +75,7 @@ export class Grass {
         attribute vec4 rootSeed;
         uniform vec2 fieldCenter;
         uniform float windTime;
+        uniform float uRain;
         varying vec3 vBlade;
       ` +
         shader.vertexShader.replace(
@@ -89,7 +93,7 @@ export class Grass {
         // Short, occasional pioneer growth down the centre of the washed-out lane.
         float centre=(1.-smoothstep(.09,.82,abs(roadOffset(root).x)))*(1.-smoothstep(22.,27.,abs(root.y+8.)));
         rim+=centre*.37*smoothstep(.53,.71,rough);
-        float scale=distanceFade*rim*smoothstep(.062,.21,cover);
+        float scale=distanceFade*rim*smoothstep(.062,.21,cover)*(1.-smoothstep(.1,.58,craterAt(root).r));
         float t=uv.x;
         float height=(.146+.41*lush)*(.34+.85*rootSeed.w)*scale*(.61+.79*fine);
         float rot=rootSeed.z*6.283185;
@@ -97,7 +101,7 @@ export class Grass {
         vec2 planar=spin*position.xz*min(1.,scale*1.29);
         float gust=sin(windTime*1.8+root.x*.56+root.y*.74)+.4*sin(windTime*2.6+root.y*1.63);
         float pressed=imprint(root+planar*.38).a;
-        float lean=gust*.167+.08+.21*(rootSeed.x-.5);
+        float lean=gust*(.167+.11*uRain)+.08+.26*uRain+.21*(rootSeed.x-.5);
         vec2 bent=vec2(lean,lean*.38)*height*t*t;
         bent+=normalize(planar+vec2(.0001))*pressed*height*t*.63;
         float y=groundAt(root).x-.023+position.y*height*(1.-pressed*.94);
@@ -111,14 +115,17 @@ export class Grass {
       `,
         );
       shader.fragmentShader =
-        'varying vec3 vBlade;\n' +
+        'varying vec3 vBlade; uniform float uNight;\n' +
         shader.fragmentShader
           .replace('#include <color_fragment>', 'diffuseColor.rgb=vBlade;')
           .replace(
             '#include <normal_fragment_begin>',
             '#include <normal_fragment_begin>\nnormal*=faceDirection;',
           )
-          .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance+=vBlade*.13;');
+          .replace(
+            '#include <emissivemap_fragment>',
+            'totalEmissiveRadiance+=vBlade*.13*(1.-uNight);',
+          );
     };
     this.mesh = new THREE.Mesh(bladeTufts(), mat);
     this.mesh.frustumCulled = false;
