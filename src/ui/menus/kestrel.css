@@ -201,7 +201,6 @@
   gap: 6px;
 }
 @media (max-width: 820px) {
-  .k-vram,
   .k-wide {
     display: none;
   }
@@ -385,6 +384,30 @@
   color: #dde1e3;
   font-weight: 500;
 }
+.k-stats {
+  min-width: 0;
+  white-space: nowrap;
+}
+.k-device {
+  min-width: 0;
+  max-width: 38ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: 5px;
+  border-left: 1px solid #42494f;
+  padding-left: 12px;
+  color: #c2cbd1;
+  pointer-events: auto;
+  text-transform: none;
+}
+.k-device:not([data-mode='standard']) {
+  color: var(--signal);
+}
+@media (max-width: 1150px) {
+  .k-vram {
+    display: none;
+  }
+}
 .k-stats svg {
   color: var(--signal);
   margin-right: 4px;
@@ -396,6 +419,7 @@
   margin: 0 7px;
 }
 .k-hints {
+  flex-shrink: 0;
   font:
     12px 'Segoe UI',
     sans-serif;

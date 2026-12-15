@@ -45,9 +45,14 @@
   - Shock domes and vapour rings (`ShockFronts.ts`), thrown earth and casings (`Ejecta.ts`), scorch marks and gun smoke (`MechEffects.ts`) for both sides.
   - 44 synthesized clips from `assets-source/audio/build.mjs`, played with distance, direction and the delay of sound.
 - **Vesper Crossing Terrain (`SandboxTerrain.ts`, `GroundSurface.ts`, `Valley.ts`, `Grass.ts`):**
-  - Tiled valley terrain (1,152 m × 1,152 m) with matching physics heightfields, deformable wet tread marks, mud spray, procedural grass and ridgelines.
+  - Tiled valley terrain (2,304 m × 2,304 m) with matching physics heightfields, deformable wet tread marks, mud spray, procedural grass and ridgelines.
   - Free roam starts in `Godown.ts`, a furnished freight hall beside the south road with two doors that open by themselves. In co-op each pilot has a berth of their own.
-  - Two road loops connect the extended town roads, with wooded slopes, freight sidings and four outlying mills.
+  - Four road loops connect the town, upland mills and eight guarded districts. Free roam has 44 enemies, four repair stops and a live map (`M`) with squad positions and district progress.
+  - Eastgate City spans 384 × 384 m east of the rail district. Its 48 ruined buildings include a 26-storey tower, exposed floor slabs and two skywalks.
+  - `WorldView.ts` caches fixed transforms, skips regions hidden in the valley fog and trims subpixel scenery using the current zoom and render resolution. Distant units continue to simulate.
+  - Sun shadows use nearby casters and normally refresh at up to 30 Hz on High and Ultra or 20 Hz on Medium. A large camera move, world reset or lighting change can trigger an immediate refresh.
+  - Meadows keep their colour to the horizon: the ground beyond the modelled blades takes the blades' own green, gold and rust drifts (`swardTone`), a ring of painted tufts (`MeadowField.ts`) carries the texture out to about 60 m, and grassy ground no longer glints in low sun. The outer woods have autumn undergrowth and golden larches, and every tree leaves baked shade on the ground past the reach of the shadow map (`CanopyShade.ts`).
+  - Drawing only what counts: grass, tufts, gravel and leaves skip all work outside the camera's view (`VIEW_GLSL`); distant machines use simpler models and drop parts too small to see (`LegionDetail.ts`); puddle mirrors leave out far machines, distant forest cards, stones and herbs (`DISTANT_LAYER`, `GROUND_COVER_LAYER`).
 
 ## Verification Status (Observed)
 

@@ -430,72 +430,129 @@ function weaponSwap() {
 }
 
 // --- Explosions -----------------------------------------------------------
-function blast(seed, size = 1) {
+// A broad, uneven low end with enough upper harmonics to survive laptop speakers.
+function rumble(seconds, seed, pitch) {
   const rand = dice(seed);
-  const seconds = 2.1 + size * 0.9;
-  const dry = silence(1.5 + size * 0.5);
-  mix(dry, shock(0.004 * size), 1.4, 0.001);
-  mix(dry, shock(0.013 * size), 1.35, 0.004);
-  mix(dry, shock(0.007 * size), 0.6, 0.021);
+  const bed = pink(seconds, rand);
+  const bass = band(bed, (t) => pitch * (0.76 + 0.63 * Math.exp(-t * 4)), 1.5);
+  const grain = band(bed, pitch * 2.8, 1);
+  const swell = level(low(white(seconds, rand), 8));
+  const roar = drive(mix(level(bass), level(grain), 0.55), 1.8);
+  return shape(
+    roar,
+    (t) => (0.78 + 0.4 * swell[Math.round(t * RATE)]) * Math.exp((-4 * t) / seconds),
+  );
+}
+
+function blast(seed, size = 1, artillery = false) {
+  const rand = dice(seed);
+  const seconds = 2.2 + size * 1.15;
+  const dry = silence(1.7 + size * 0.6);
+  // Keep the attack separate from the slower wash of bass.
+  mix(dry, shock(0.0025 * size), 1.35, 0.001);
+  mix(dry, shock(0.011 * size), 1.2, 0.005);
   mix(
     dry,
-    gas(1.4 + size * 0.5, seed + 3, {
-      open: 8200,
-      close: 120,
-      sweep: 0.06 * size,
-      quick: 0.085 * size,
-      slow: 0.34 * size,
+    gas(1.6, seed + 3, {
+      open: 10500,
+      close: 180,
+      sweep: 0.048 * size,
+      quick: 0.044,
+      slow: 0.24 * size,
     }),
-    2,
+    1.9,
     0.001,
   );
   mix(
     dry,
-    tear(1.4 + size * 0.5, seed + 5, {
-      from: 2900,
-      to: 420,
-      sweep: 0.3 * size,
-      decay: 0.25 * size,
-      rough: 46,
+    tear(1.9, seed + 5, {
+      from: 3600,
+      to: 340,
+      sweep: 0.19 * size,
+      decay: 0.19 * size,
+      rough: 42,
     }),
-    2.7,
-    0.002,
+    2.25,
+    0.006,
   );
-  mix(dry, thump(1.2 + size * 0.5, 120 / size, 30, 0.055 * size, 0.24 * size), 1.25, 0.002);
-  // A second, slower bulge as the fireball folds in on itself.
-  const fold = low(pink(0.9 * size, rand), (t) => 900 * Math.exp(-t * 4) + 90);
-  mix(
-    dry,
-    shape(fold, (t) => Math.sin(Math.PI * Math.min(1, t / (0.9 * size))) ** 2),
-    1.5,
-    0.07,
-  );
-  const hot = drive(dry, 2.1);
-  // Earth and metal coming down again.
-  const debris = grains(seconds, Math.round(70 * size), {
+  mix(dry, thump(1.1, 148 / Math.sqrt(size), 43, 0.037 * size, 0.14 * size), 1.22, 0.009);
+  mix(dry, rumble(1.55 * size, seed + 7, 93 / Math.sqrt(size)), 0.84, 0.032);
+
+  // A cluster of shorter collapses breaks up the continuous roar.
+  const folds = artillery ? [0.058, 0.17, 0.32, 0.49] : [0.042, 0.125, 0.26];
+  for (const offset of folds) {
+    const at = offset * (0.8 + rand() * 0.4);
+    const body = gas(0.82, Math.floor(rand() * 90000), {
+      open: 900 + 2600 * rand(),
+      close: 140,
+      sweep: 0.045,
+      quick: 0.042,
+      slow: 0.16,
+    });
+    mix(body, shock(0.004 + 0.005 * rand()), 0.6);
+    mix(dry, body, 1.22 * Math.exp(-at * 3.5), at);
+  }
+  if (artillery) {
+    // A short, very wide crack followed by a second low concussion.
+    mix(dry, sonicCrack(0.0018), 1.6, 0.015);
+    mix(dry, thump(1.2, 105, 40, 0.046, 0.22), 1.1, 0.145);
+    mix(dry, tear(1.35, seed + 8, { from: 1900, to: 240, decay: 0.26, rough: 24 }), 1.1, 0.14);
+  }
+  const hot = drive(dry, 1.32);
+  const out = outdoors(hot, field, 0.42, seconds);
+  mix(out, low(hot, 1500), 0.17, 0.22 + rand() * 0.15);
+  mix(out, low(hot, 620), 0.1, 0.59 + rand() * 0.18);
+  // Early grit and much sparser, heavier fragments hitting the ground.
+  const debris = grains(seconds, Math.round(100 * size), {
     rand,
-    from: 700,
-    to: 5200,
-    size: 0.01,
-    when: (r) => 0.12 + r ** 0.75 * 1.35 * size,
+    from: 850,
+    to: 7200,
+    size: 0.008,
+    when: (r) => 0.14 + r ** 1.7 * 1.46 * size,
   });
-  const out = outdoors(hot, field, 0.5, seconds);
-  mix(out, debris, 0.16);
-  return finish(squeeze(out, { threshold: 0.3, ratio: 2.8, release: 0.16 }), {
-    target: 0.97,
-    fadeOut: 0.7,
+  mix(
+    out,
+    shape(debris, (t) => Math.exp(-t / (0.95 * size))),
+    0.28,
+  );
+  for (let i = 0; i < 10; i++) {
+    const at = 0.34 + rand() * size * 1.2;
+    const hz = 190 + rand() * 480;
+    const chunk = shape(band(white(0.15, rand), hz, 1.4), strike(0.0008, 0.023));
+    mix(
+      chunk,
+      ring(
+        0.14,
+        [
+          [hz * 2.3, 0.018, 0.14],
+          [hz * 6, 0.024, 0.06],
+        ],
+        rand,
+      ),
+    );
+    mix(out, chunk, 0.25 * Math.exp(-at * 0.68), at);
+  }
+  if (artillery) mix(out, rumble(3.5, seed + 15, 67), 0.28, 0.54);
+  return finish(squeeze(out, { threshold: 0.39, ratio: 2.6, release: 0.18 }), {
+    target: 0.96,
+    fadeOut: 0.8,
   });
 }
 
 function blastFar(seed) {
-  const dry = silence(1.6);
-  mix(dry, shock(0.018), 1, 0.02);
-  mix(dry, gas(1.5, seed, { open: 900, close: 80, sweep: 0.16, quick: 0.16, slow: 0.5 }), 2, 0.02);
-  mix(dry, thump(1.4, 74, 31, 0.09, 0.34), 1.1, 0.02);
-  return finish(low(outdoors(drive(dry, 1.3), horizon, 0.95, 4), 850), {
-    fadeIn: 0.014,
-    fadeOut: 1.2,
-  });
+  const dry = silence(2.6);
+  mix(dry, shock(0.012), 1, 0.014);
+  mix(
+    dry,
+    gas(1.5, seed, { open: 1600, close: 80, sweep: 0.1, quick: 0.12, slow: 0.49 }),
+    2,
+    0.015,
+  );
+  mix(dry, thump(1.4, 98, 39, 0.065, 0.28), 1.1, 0.02);
+  mix(dry, rumble(2.5, seed + 1, 78), 0.92, 0.045);
+  const out = outdoors(drive(dry, 1.3), horizon, 0.85, 4.6);
+  mix(out, low(dry, 390), 0.26, 0.45 + dice(seed)() * 0.32);
+  return finish(low(out, 1150), { fadeIn: 0.012, fadeOut: 1.2 });
 }
 
 // --- Bullets and hull -----------------------------------------------------
@@ -915,61 +972,88 @@ function legionGun(seed, size) {
 }
 
 /** The Skorpion's howitzer, always far off: a double thud that rolls for seconds. */
-function skorpionLaunch() {
-  const dry = silence(1.6);
-  mix(dry, shock(0.016), 1.2, 0.01);
+function skorpionLaunch(seed = 611) {
+  const rand = dice(seed);
+  const dry = silence(2);
+  mix(dry, shock(0.01), 1.2, 0.006);
   mix(
     dry,
-    gas(1.5, 611, { open: 1900, close: 90, sweep: 0.1, quick: 0.12, slow: 0.42 }),
-    1.8,
-    0.01,
+    gas(1.6, seed, {
+      open: 4400,
+      close: 130,
+      sweep: 0.055,
+      quick: 0.085,
+      slow: 0.35,
+    }),
+    1.88,
+    0.007,
   );
-  mix(dry, thump(1.5, 98, 29, 0.09, 0.4), 1.5, 0.01);
-  mix(dry, thump(1, 70, 34, 0.06, 0.22), 0.7, 0.26);
-  return finish(low(outdoors(drive(dry, 1.5), horizon, 0.8, 4), 1700), {
-    fadeIn: 0.004,
-    fadeOut: 1,
-  });
+  mix(dry, thump(1.6, 129, 39, 0.065, 0.26), 1.42, 0.01);
+  mix(dry, rumble(1.8, seed + 1, 106), 0.72, 0.05);
+  // A metallic bark and the rising rush that distinguishes a launch from a hit.
+  mix(
+    dry,
+    ring(
+      0.9,
+      [
+        [171, 0.11, 0.31],
+        [389, 0.14, 0.16],
+        [958, 0.08, 0.1],
+      ],
+      rand,
+    ),
+    1,
+    0.02,
+  );
+  const lift = band(pink(1.32, rand), (t) => 180 + 1160 * ease(t / 0.94), 2.5);
+  mix(dry, shape(level(lift), strike(0.21, 0.25)), 0.68, 0.04);
+  const hot = drive(dry, 1.45);
+  const out = outdoors(hot, horizon, 0.62, 4.2);
+  mix(out, low(hot, 990), 0.41, 0.27 + rand() * 0.1);
+  mix(out, low(hot, 460), 0.16, 0.69 + rand() * 0.19);
+  return finish(low(out, 2600), { fadeIn: 0.004, fadeOut: 1 });
 }
 
-/** A heavy shell falling towards you. It ends at the moment of impact. */
-function incoming() {
-  const rand = dice(621);
-  const seconds = 2;
-  const near = (t) => (t / seconds) ** 2.4;
-  const pitch = (t) => 1480 - 900 * (t / seconds) ** 1.35;
+// Both takes have the same length so the last rush meets the impact.
+function incoming(seed = 621, detune = 1) {
+  const rand = dice(seed);
+  const seconds = 2.6;
   const out = silence(seconds);
-  const flutter = (t) => 1 + 0.012 * Math.sin(TAU * 23 * t) + 0.008 * Math.sin(TAU * 37 * t);
+  const near = (t) => t / seconds;
+  const flutter = level(low(white(seconds, rand), 12));
+  const pitch = (t) =>
+    detune *
+    (1520 - 640 * near(t) - 555 * near(t) ** 4) *
+    (1 + 0.015 * Math.sin(TAU * 18 * t) + 0.032 * flutter[Math.round(t * RATE)]);
+  const swell = (t) => 0.065 + 0.84 * near(t) ** 1.65;
+  const wind = pink(seconds, rand);
+  // Air resonance carries the whistle, with a quieter pitched edge behind it.
+  mix(out, shape(level(band(wind, pitch, 13)), swell), 0.68);
   mix(
     out,
-    tone(
-      seconds,
-      (t) => pitch(t) * flutter(t),
-      (t) => near(t) * 0.55 + 0.02,
-    ),
+    tone(seconds, pitch, (t) => swell(t) * (1 - 0.7 * near(t) ** 7)),
+    0.27,
   );
   mix(
     out,
-    tone(
-      seconds,
-      (t) => pitch(t) * 1.503 * flutter(t),
-      (t) => near(t) * 0.2,
-    ),
+    tone(seconds, (t) => pitch(t) * (1.53 - near(t) * 0.07), swell),
+    0.083,
+  );
+  const rush = band(white(seconds, rand), (t) => 3100 - near(t) ** 2 * 2400, 0.81);
+  mix(
+    out,
+    shape(level(rush), (t) => 0.04 + 0.72 * near(t) ** 3.6),
   );
   mix(
     out,
-    shape(
-      band(white(seconds, rand), (t) => pitch(t) * 1.2, 3.2),
-      (t) => near(t) + 0.02,
-    ),
-    1.3,
+    shape(level(low(wind, 350)), (t) => near(t) ** 6),
+    0.92,
   );
-  mix(
-    out,
-    shape(low(pink(seconds, rand), 420), (t) => near(t) ** 1.6),
-    1.4,
-  );
-  return finish(out, { target: 0.9, fadeIn: 0.15, fadeOut: 0.025 });
+  return finish(squeeze(out, { threshold: 0.23, ratio: 2 }), {
+    target: 0.89,
+    fadeIn: 0.23,
+    fadeOut: 0.018,
+  });
 }
 
 /** A shell passing close by without hitting. */
@@ -1235,7 +1319,11 @@ const CLIPS = {
   'blast-a': () => blast(201),
   'blast-b': () => blast(231, 1.12),
   'blast-heavy': () => blast(261, 1.7),
+  'blast-heavy-b': () => blast(267, 1.55),
+  'blast-artillery-a': () => blast(271, 1.9, true),
+  'blast-artillery-b': () => blast(277, 1.78, true),
   'blast-far': () => blastFar(281),
+  'blast-far-b': () => blastFar(287),
   'bullet-dirt': () => bulletDirt(321),
   'bullet-metal-a': () => bulletMetal(331, 1),
   'bullet-metal-b': () => bulletMetal(341, 1.22),
@@ -1259,7 +1347,9 @@ const CLIPS = {
   'legion-gun': () => legionGun(601, 1),
   'legion-cannon': () => legionGun(641, 1.7),
   'skorpion-launch': skorpionLaunch,
+  'skorpion-launch-b': () => skorpionLaunch(617),
   incoming,
+  'incoming-b': () => incoming(631, 0.89),
   flyby,
   siren,
   alarm,

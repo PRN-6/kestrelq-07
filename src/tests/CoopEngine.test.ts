@@ -4,6 +4,7 @@ import { handleRoomRequest, memoryStore } from '../../api/rooms';
 import { AssetManager } from '@/game/core/AssetManager';
 import type { PeerLink } from '@/game/net/PeerLink';
 import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
+import { SERVICE_STOPS } from '@/game/world/Frontier';
 import { parseKestrel } from './parseKestrel';
 
 const store = memoryStore();
@@ -193,6 +194,21 @@ describe('GameEngine co-op session lifecycle', () => {
       guestLoop.tick(i * 50);
       await flush();
     }
+
+    // Field repairs belong to the pilot on the pad, even on a guest machine.
+    const at = { ...SERVICE_STOPS[1], y: 1.34 };
+    const incoming = (guest as any).engagement.incoming;
+    incoming.fixedUpdate(6, []);
+    incoming.hurt(50, new THREE.Vector3(at.x, at.y, at.z));
+    expect(guest.playerDefense.hull).toBe(50);
+    (guest as any).playerMech.resetToSpawn(1, at);
+    for (let i = 11; i <= 21; i++) {
+      hostLoop.tick(i * 50);
+      guestLoop.tick(i * 50);
+      await Promise.resolve();
+    }
+    expect(guest.playerDefense.hull).toBeGreaterThan(55);
+    expect(host.playerDefense.hull).toBe(100);
 
     // Guest pausing in co-op must keep GameLoop running so battle doesn't freeze.
     guest.pause();

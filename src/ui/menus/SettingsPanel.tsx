@@ -66,6 +66,30 @@ function ModeSelector<T extends string>({
   );
 }
 
+function GraphicsDevice() {
+  const device = useGameStore((s) => s.stats?.rendererInfo);
+  if (!device) return null;
+  return (
+    <div className="border-l-2 border-[#556348] pl-3 text-xs leading-relaxed text-[#b8b6ad]">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <span className="font-mono text-[10px] tracking-widest text-[#9ba58f]">WEBGL GPU</span>
+        <strong className="break-words text-[#e6e4dc]" title={device.renderer}>
+          {device.gpuName ?? 'Browser hides adapter name'}
+        </strong>
+      </div>
+      <div>High performance requested at startup.</div>
+      {device.graphicsMode !== 'standard' && (
+        <p role="status" className="mt-1 text-[#efb353]">
+          {device.graphicsMode === 'software'
+            ? 'The browser is rendering on the CPU.'
+            : 'The browser only accepted a compatibility context.'}{' '}
+          Check browser graphics acceleration and restart the browser.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPanel() {
   const engine = useGameStore((s) => s.engineInstance);
   const room = useGameStore((s) => s.room);
@@ -146,6 +170,7 @@ export function SettingsPanel() {
             <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
               GRAPHICS PIPELINE
             </div>
+            <GraphicsDevice />
 
             <div className="grid grid-cols-4 gap-1.5">
               {QUALITY_PRESET_ORDER.map((presetId) => {

@@ -17,6 +17,10 @@ export function addSmoke(s: Scenery, time: { value: number }) {
     [32, 83, 2, 0.64],
     [-108, 6, 3, 1.23],
     [-18, -104, 1, 1.27],
+    [336, -81, 15, 1.46],
+    [384, 67, 10, 1.14],
+    [288, 111, 4, 0.93],
+    [196, -31, 11, 0.71],
   ] as const) {
     const y = heightAt(x, z) + offset;
     for (let j = 0; j < 14; j++) {
@@ -76,6 +80,6 @@ export function addSmoke(s: Scenery, time: { value: number }) {
   });
   const plumes = new THREE.Mesh(g, material);
   plumes.frustumCulled = false;
-  plumes.name = 'Drifting smoke over the rail district';
+  plumes.name = 'Drifting smoke over the rail district and Eastgate';
   s.group.add(plumes);
 }

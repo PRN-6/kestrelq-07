@@ -6,6 +6,8 @@ export type AudioCategory = 'sfx' | 'ambience' | 'ui';
 export interface PlaySoundOptions {
   readonly volume?: number;
   readonly rate?: number;
+  /** Start partway through a cue when joining it in progress. */
+  readonly offset?: number;
   /** -1 is fully left, 1 fully right. */
   readonly pan?: number;
 }
@@ -147,7 +149,13 @@ export class AudioManager {
     if (options?.pan !== undefined && Math.abs(options.pan) > 0.04) {
       entry.howl.stereo(clamp(options.pan, -1, 1), soundId);
     }
+    if (options?.offset && options.offset > 0) entry.howl.seek(options.offset, soundId);
     return soundId;
+  }
+
+  setSoundPan(id: string, pan: number, soundId: number): void {
+    if (this.disposed || !HAS_AUDIO_RUNTIME) return;
+    this.sounds.get(id)?.howl.stereo(clamp(pan, -1, 1), soundId);
   }
 
   /** Dulls everything for a moment, the way a close blast does. 1 is the strongest. */

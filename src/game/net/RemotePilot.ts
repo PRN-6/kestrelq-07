@@ -231,10 +231,9 @@ export class RemotePilot {
     s.cables.forEach(({ state, anchor }, i) => {
       const line = cables[i]!;
       if (s.down || state === 'ready') line.release();
-      else {
-        line.state = state;
-        line.render(rig.handles.chassis, anchor);
-      }
+      else line.state = state;
+      // Drawn every frame, so the hook reels home and the pod stays on the hull.
+      line.render(rig, dt, line.state === 'ready' ? undefined : anchor);
     });
   }
   private updateMinigun(s: MechState, dt: number) {

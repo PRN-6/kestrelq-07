@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { randomStream } from './Valley';
-import { FIELD_GLSL, HEIGHT_GLSL, type GroundSurface } from './GroundSurface';
+import { FIELD_GLSL, HEIGHT_GLSL, VIEW_GLSL, type GroundSurface } from './GroundSurface';
 import { TRACK_GLSL } from './Footprints';
 import type { QualityPresetName } from '@/types/engine';
 
@@ -71,6 +71,7 @@ export class Grass {
         HEIGHT_GLSL +
         TRACK_GLSL +
         FIELD_GLSL +
+        VIEW_GLSL +
         /*glsl*/ `
         attribute vec4 rootSeed;
         uniform vec2 fieldCenter;
@@ -83,6 +84,8 @@ export class Grass {
           /*glsl*/ `
         vec2 rel=mod(rootSeed.xy*44.-fieldCenter,44.)-22.;
         vec2 root=rel+fieldCenter;
+        float groundY=groundAt(root).x;
+        if(outOfView(vec3(root.x,groundY+.4,root.y),1.)) SKIP_UNSEEN
         float distanceFade=1.-smoothstep(14.5,21.8,length(rel));
         float cover=densityAt(root);
         float rough=texture2D(valleyField,root*.178).r;
@@ -95,7 +98,7 @@ export class Grass {
         rim+=centre*.37*smoothstep(.53,.71,rough);
         float scale=distanceFade*rim*smoothstep(.062,.21,cover)*(1.-smoothstep(.1,.58,craterAt(root).r));
         float t=uv.x;
-        float height=(.146+.41*lush)*(.34+.85*rootSeed.w)*scale*(.61+.79*fine);
+        float height=(.18+.5*lush)*(.34+.85*rootSeed.w)*scale*(.61+.79*fine);
         float rot=rootSeed.z*6.283185;
         mat2 spin=mat2(cos(rot),sin(rot),-sin(rot),cos(rot));
         vec2 planar=spin*position.xz*min(1.,scale*1.29);
@@ -104,14 +107,13 @@ export class Grass {
         float lean=gust*(.167+.11*uRain)+.08+.26*uRain+.21*(rootSeed.x-.5);
         vec2 bent=vec2(lean,lean*.38)*height*t*t;
         bent+=normalize(planar+vec2(.0001))*pressed*height*t*.63;
-        float y=groundAt(root).x-.023+position.y*height*(1.-pressed*.94);
+        float y=groundY-.023+position.y*height*(1.-pressed*.94);
         vec2 pos=root+planar+bent;
         vec3 transformed=vec3(pos.x,y,pos.y);
         if(scale<.025)transformed=vec3(root.x,-32.,root.y);
-        float dry=clamp(.81-lush*.84+rootSeed.w*.24+uv.y*.22,0.,1.);
-        vec3 olive=mix(vec3(.024,.045,.014),vec3(.105,.088,.034),dry);
-        vec3 tip=mix(vec3(.086,.148,.038),vec3(.245,.192,.078),dry);
-        vBlade=mix(olive*.32,tip,pow(t,.82))*(.32+.52*rootSeed.z)*(.52+.76*fine)*(1.-.61*pressed);
+        vec2 tone=swardTone(root,lush);
+        float dry=clamp(tone.x+(rootSeed.w-.5)*.24+(uv.y-.4)*.22,0.,1.);
+        vBlade=bladeColor(dry,tone.y,pow(t,.82))*(.4+.56*rootSeed.z)*(.52+.76*fine)*(1.-.61*pressed);
       `,
         );
       shader.fragmentShader =
@@ -136,7 +138,16 @@ export class Grass {
     this.focus.set(x, z);
     this.clock.value += dt;
   }
+  private quality: QualityPresetName = 'high';
+  private far?: { setQuality(quality: QualityPresetName): void };
+  /** Painted tufts that carry the meadow on past the blades, once the foliage sheet exists. */
+  extend(far: { setQuality(quality: QualityPresetName): void }) {
+    this.far = far;
+    far.setQuality(this.quality);
+  }
   setQuality(quality: QualityPresetName) {
+    this.quality = quality;
     this.mesh.geometry.instanceCount = counts[quality];
+    this.far?.setQuality(quality);
   }
 }

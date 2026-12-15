@@ -47,6 +47,8 @@ const tempQuat = new THREE.Quaternion();
  */
 export class ArtillerySystem {
   onLocalShot?: (origin: THREE.Vector3, direction: THREE.Vector3, velocity: THREE.Vector3) => void;
+  /** A real shot by any pilot, including one received by the co-op host. */
+  onShot?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
   onImpact?: (event: ArtilleryImpactEvent) => void;
 
   readonly group = new THREE.Group();
@@ -127,6 +129,7 @@ export class ArtillerySystem {
     }
 
     const dir = barrelWorldDir.clone().normalize();
+    this.onShot?.(muzzleWorldPos, dir);
     const spawnPos = muzzleWorldPos.clone().addScaledVector(dir, 0.15);
 
     const mesh = new THREE.Mesh(this.shellGeo, this.shellMat);

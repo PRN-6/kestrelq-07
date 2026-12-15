@@ -4,7 +4,11 @@ import { ENGINE_CONFIG } from '@/config/engineConfig';
 import type { KestrelRig, WorldFootTarget } from '@/game/entities/mech/KestrelRig';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
-import { strideFrequency, type JumpPhase } from '@/game/systems/movement/ProxyMovementSystem';
+import {
+  strideFrequency,
+  type CableSnapshot,
+  type JumpPhase,
+} from '@/game/systems/movement/ProxyMovementSystem';
 import { LEG_IDS, type LegId } from '@/types/mech';
 import { clamp, damp, wrapAngleRadians } from '@/utils/math';
 
@@ -34,6 +38,13 @@ export interface QuadrupedLocomotionInput {
   readonly recoilPitchDeg?: number;
   readonly recoilRollDeg?: number;
   readonly recoilDropMeters?: number;
+  /** A grapple cable reeling, towing or holding the hull up. */
+  readonly cable?: CableSnapshot;
+  /**
+   * The model root's turn in the world. It is a plain yaw except while the
+   * hull clings to a wall, when the root lies flat against it.
+   */
+  readonly frame?: THREE.Quaternion;
 }
 
 export interface FootPlant {
@@ -105,6 +116,14 @@ const GAITS = {
   },
 } as const;
 
+/** On a wall a foot lets go and moves on once it trails this far behind, in metres. */
+const WALL_STRIDE = 0.55;
+/** One step on a wall takes this long, in seconds; the foot lifts this far off it. */
+const WALL_STEP_SECONDS = 0.2;
+const WALL_STEP_LIFT = 0.3;
+/** Diagonal pairs step together on a wall, as on the ground. */
+const WALL_PAIR: Record<LegId, 0 | 1> = { FL: 0, RR: 0, FR: 1, RL: 1 };
+
 /** How far the legs ahead of a slide reach out to meet it, in metres. */
 const SKID_REACH = 0.42;
 const SKID_SPLAY = 0.13;
@@ -159,6 +178,14 @@ export class QuadrupedLocomotionSystem {
   private bobCompression = 0;
   private airChassisPitchDeg = 0;
   private landingRecoilPitchDeg = 0;
+  private cablePitchDeg = 0;
+  private cableRollDeg = 0;
+  /** 0 free, 1 hanging from or reeled in on a grapple cable. */
+  private cableHold = 0;
+  /** The feet are on a wall: set on the first frame of a cling. */
+  private onWall = false;
+  private readonly wallNormal = new THREE.Vector3();
+  private readonly wallLead = new THREE.Vector3();
   private wasGrounded = true;
   private initialized = false;
 
@@ -259,6 +286,8 @@ export class QuadrupedLocomotionSystem {
     this.bobCompression = 0;
     this.airChassisPitchDeg = 0;
     this.landingRecoilPitchDeg = 0;
+    this.cablePitchDeg = this.cableRollDeg = this.cableHold = 0;
+    this.onWall = false;
     this.wasGrounded = true;
     this.initialized = true;
   }
@@ -329,7 +358,42 @@ export class QuadrupedLocomotionSystem {
     this.bobCompression = damp(this.bobCompression, 0, input.boosting ? 13 : 10, dt);
     this.landingRecoilPitchDeg = damp(this.landingRecoilPitchDeg, 0, 10, dt);
 
-    if (input.grounded) {
+    // A cable leans the hull toward its pull: hanging, the side it hangs
+    // from rises; dragged on its feet, it braces back against the line.
+    const cable = input.cable;
+    let cablePitch = 0;
+    let cableRoll = 0;
+    let held = 0;
+    let pullX = 0;
+    let pullZ = 0;
+    if (cable && cable.mode !== 'none' && cable.mode !== 'cling') {
+      const cos = Math.cos(input.chassisYawRad);
+      const sin = Math.sin(input.chassisYawRad);
+      pullX = cos * cable.pullX - sin * cable.pullZ;
+      pullZ = sin * cable.pullX + cos * cable.pullZ;
+      const load = clamp(cable.tension, 0.3, 1);
+      if (cable.mode === 'tow') {
+        cablePitch = -3.2 * pullZ * load;
+        cableRoll = -3 * pullX * load;
+      } else {
+        cablePitch = clamp(-pullZ * cable.pullY * 14, -8, 9) * load;
+        cableRoll = clamp(pullX * cable.pullY * 12, -8, 8) * load;
+        held = 1;
+      }
+    }
+    this.cablePitchDeg = damp(this.cablePitchDeg, cablePitch, 6, dt);
+    this.cableRollDeg = damp(this.cableRollDeg, cableRoll, 6, dt);
+    this.cableHold = damp(this.cableHold, input.grounded ? 0 : held, 8, dt);
+
+    const clinging = cable?.mode === 'cling' && input.frame !== undefined;
+    if (!clinging) this.onWall = false;
+    if (clinging) {
+      this.sliding = false;
+      this.moving = false;
+      this.beatsUntilLift = 0;
+      this.airChassisPitchDeg = damp(this.airChassisPitchDeg, 0, 10, dt);
+      this.wallGait(rig, input, input.frame, dt);
+    } else if (input.grounded) {
       this.airChassisPitchDeg = damp(this.airChassisPitchDeg, 0, 14, dt);
       if (skid > 0.25) this.slideFeet(rig, input, dt, speed);
       else {
@@ -386,13 +450,37 @@ export class QuadrupedLocomotionSystem {
           toeDeg = 7;
         }
 
+        // On the cable the legs fold up out of the way and trail behind the
+        // pull. Hanging still, they dangle lower.
+        const hold = this.cableHold;
+        let trail = 0;
+        if (hold > 0.01 && cable?.mode === 'climb') {
+          // Hauling over a lip: front feet reach up for the top, rear feet
+          // shove down against the wall.
+          scaleXZ += (1 - scaleXZ) * hold;
+          localYOffset += ((isFront ? 0.42 : -0.2) - localYOffset) * hold;
+          localZPush += ((isFront ? -0.45 : 0.22) - localZPush) * hold;
+          toeDeg += ((isFront ? 14 : -9) - toeDeg) * hold;
+        } else if (hold > 0.01) {
+          const reeled = cable?.mode === 'reel';
+          scaleXZ += ((reeled ? 0.82 : 0.9) - scaleXZ) * hold;
+          localYOffset += ((reeled ? 0.3 : 0.04) - localYOffset) * hold;
+          localZPush += (-pullZ * 0.34 + (isFront ? -0.05 : 0.07) - localZPush) * hold;
+          toeDeg += ((reeled ? 10 : 3) - toeDeg) * hold;
+          trail = -pullX * 0.3 * hold;
+        }
+
         this.tempIdealWorld.x =
           input.rootPosition.x + (this.tempIdealWorld.x - input.rootPosition.x) * scaleXZ;
         this.tempIdealWorld.z =
           input.rootPosition.z + (this.tempIdealWorld.z - input.rootPosition.z) * scaleXZ;
 
         this.tempLocalOffset
-          .set((isLeft ? -1 : 1) * (jumpPhase === 'descent' ? 0.08 : 0), localYOffset, localZPush)
+          .set(
+            (isLeft ? -1 : 1) * (jumpPhase === 'descent' ? 0.08 : 0) + trail,
+            localYOffset,
+            localZPush,
+          )
           .applyQuaternion(this.tempYawQuat);
         this.tempIdealWorld.add(this.tempLocalOffset);
 
@@ -453,9 +541,15 @@ export class QuadrupedLocomotionSystem {
       3.8 * this.brace -
       3.5 * rebound +
       idlePitchDeg +
-      recoilPitch;
+      recoilPitch +
+      this.cablePitchDeg;
     const totalRollDeg =
-      input.terrainRollDeg + turnRollDeg + swingBalanceRoll + idleRollDeg + recoilRoll;
+      input.terrainRollDeg +
+      turnRollDeg +
+      swingBalanceRoll +
+      idleRollDeg +
+      recoilRoll +
+      this.cableRollDeg;
 
     const feetTargets = {} as Record<LegId, WorldFootTarget>;
     for (const id of LEG_IDS) {
@@ -523,6 +617,71 @@ export class QuadrupedLocomotionSystem {
           });
         }
       }
+    }
+  }
+
+  /**
+   * Feet on a wall: each foot holds its grip until the hull has climbed on
+   * past it, then the diagonal pair lifts off the wall together and reaches
+   * ahead. On the first frame every foot lets go of the ground and grabs the
+   * wall, front feet first.
+   */
+  private wallGait(
+    rig: KestrelRig,
+    input: QuadrupedLocomotionInput,
+    frame: THREE.Quaternion,
+    dt: number,
+  ): void {
+    const n = this.wallNormal.set(0, 1, 0).applyQuaternion(frame);
+    // Feet reach a little ahead of where the hull is going.
+    this.wallLead.copy(this.travel).multiplyScalar(0.12 / dt).clampLength(0, 0.45);
+    const grab = !this.onWall;
+    this.onWall = true;
+    const stepping = [false, false];
+    for (const { leg } of rig.links) {
+      const s = this.states[leg.id];
+      if (s.isStepping) stepping[WALL_PAIR[leg.id]] = true;
+    }
+    for (const link of rig.links) {
+      const id = link.leg.id;
+      const s = this.states[id];
+      const isFront = id === 'FL' || id === 'FR';
+      s.outputYaw = input.chassisYawRad;
+      this.computeIdealWorldFoot(link.restSoleLocal, input.rootPosition, frame, this.tempIdealWorld);
+      this.tempIdealWorld.add(this.wallLead);
+      if (grab) {
+        s.isStepping = true;
+        s.stepStartPos.copy(s.outputSolePos);
+        // Negative progress holds the rear feet back a moment.
+        s.stepProgress = isFront ? 0 : -0.35;
+      } else if (!s.isStepping) {
+        const pair = WALL_PAIR[id];
+        const far = s.plantedWorldPos.distanceTo(this.tempIdealWorld);
+        if (far > 3 || (far > WALL_STRIDE && !stepping[1 - pair])) {
+          s.isStepping = true;
+          stepping[pair] = true;
+          s.stepStartPos.copy(s.plantedWorldPos);
+          s.stepProgress = 0;
+        }
+      }
+      if (s.isStepping) {
+        s.stepProgress += dt / WALL_STEP_SECONDS;
+        s.stepTargetPos.copy(this.tempIdealWorld);
+        const p = smoothstep(s.stepProgress);
+        s.outputSolePos
+          .lerpVectors(s.stepStartPos, s.stepTargetPos, p)
+          .addScaledVector(n, WALL_STEP_LIFT * Math.sin(Math.PI * p));
+        if (s.stepProgress >= 1) {
+          s.isStepping = false;
+          s.plantedWorldPos.copy(s.stepTargetPos);
+          s.outputSolePos.copy(s.plantedWorldPos);
+        }
+      } else {
+        s.outputSolePos.copy(s.plantedWorldPos);
+      }
+      s.outputNormal.copy(n);
+      s.plantedNormal.copy(n);
+      s.swingToePitchDeg = damp(s.swingToePitchDeg, s.isStepping ? 10 : 0, 14, dt);
     }
   }
 

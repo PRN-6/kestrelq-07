@@ -18,6 +18,7 @@ import {
 } from '@/game/entities/enemies/LegionCatalog';
 import { LEGION_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/LegionDeployment';
 import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
+import { simplifyWaitingParts } from '@/game/entities/enemies/LegionDetail';
 import { LegionRig } from '@/game/entities/enemies/LegionRig';
 import { Cockpit } from '@/game/entities/mech/Cockpit';
 import { isKestrel, KestrelModels, unitName } from '@/game/entities/mech/KestrelRig';
@@ -31,8 +32,9 @@ import type { GameMessage, MechId, UnitState } from '@/game/net/messages';
 import { PhysicsDebugRenderer } from '@/game/physics/PhysicsDebugRenderer';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { Lighting } from '@/game/rendering/Lighting';
+import { updateWorldRoots } from '@/game/rendering/WorldView';
 import { Weather } from '@/game/rendering/Weather';
-import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { DISTANT_LAYER, GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import { PostProcessing } from '@/game/rendering/PostProcessing';
 import { QualityManager } from '@/game/rendering/QualityManager';
 import { Renderer } from '@/game/rendering/Renderer';
@@ -48,6 +50,7 @@ import { SiegeBattle, type Squad } from '@/game/siege/SiegeBattle';
 import { SIEGE_RESERVES } from '@/game/siege/SiegePlan';
 import { SquadTracker, type Sighting } from '@/game/siege/SquadTracker';
 import { GODOWN_SPAWNS } from '@/game/world/environments/Godown';
+import { onServicePad } from '@/game/world/Frontier';
 import { SandboxEnvironment } from '@/game/world/environments/SandboxEnvironment';
 import { SandboxTerrain } from '@/game/world/terrain/SandboxTerrain';
 import type {
@@ -147,6 +150,7 @@ export class GameEngine {
   private stateSendAccum = 0;
   private legionSendAccum = 0;
   private hullSyncAccum = 0;
+  private fieldRepair = false;
   private beforeUnloadHandler: (() => void) | null = null;
 
   private resizeObserver: ResizeObserver | null = null;
@@ -234,6 +238,8 @@ export class GameEngine {
 
       this.shaderRegistry = new ShaderRegistry();
       this.scene = new THREE.Scene();
+      this.scene.matrixAutoUpdate = false;
+      this.scene.matrixWorldAutoUpdate = false;
 
       this.renderer = new Renderer(
         this.container,
@@ -266,6 +272,7 @@ export class GameEngine {
         this.renderer.canvas,
       );
       this.cameraController.camera.layers.enable(GROUND_COVER_LAYER);
+      this.cameraController.camera.layers.enable(DISTANT_LAYER);
       this.postProcessing = new PostProcessing(this.renderer, this.weather);
       this.qualityManager = new QualityManager();
 
@@ -313,7 +320,7 @@ export class GameEngine {
         this.battleAudio?.door(at);
         this.events.emit('siege:notice', {
           ...{ title: 'Godown 07', tone: 'info' },
-          text: 'The doors are opening. Follow the road north into the valley.',
+          text: 'Follow the road north into town or press M to plan a route.',
         });
       };
       this.artillerySystem = new ArtillerySystem(this.scene, this.physicsWorld);
@@ -392,6 +399,9 @@ export class GameEngine {
           },
         },
       );
+      this.artillerySystem.onShot = (origin, direction) => {
+        if (!this.inCoopBattle || this.room?.isHost) this.engagement?.reactToShot(origin, direction);
+      };
       this.artillerySystem.onLocalShot = (origin, direction, velocity) => {
         if (this.inCoopBattle && this.room) {
           this.room.send({
@@ -681,6 +691,8 @@ export class GameEngine {
   }
 
   private applyWorldReset(seat: number): void {
+    if (this.lighting) this.lighting.sunLight.shadow.needsUpdate = true;
+    this.fieldRepair = false;
     this.events.emit('battle:mode', { mode: this.mode });
     this.engagement?.incoming.setCoop(this.persistent);
     this.placePlayer(seat);
@@ -971,11 +983,26 @@ export class GameEngine {
     }
     this.listen(dt);
     this.cockpit?.update(dt, this.cameraController.activeMode === 'cockpit');
+    simplifyWaitingParts();
     this.targetScanTimer -= dt;
     if (this.engagement && this.targetScanTimer <= 0) {
       this.targetScanTimer = 0.1;
       this.publishTarget(this.engagement.findTarget(this.cameraController.camera));
       this.refreshSector();
+      if (this.mode === 'patrol' && this.playerMech) {
+        this.events.emit('patrol:map', {
+          position: this.playerMech.getPositionSnapshot(),
+          heading: -THREE.MathUtils.radToDeg(this.cameraController.yawRadians),
+          allies: [...this.remotePilots.values()]
+            .filter((p) => p.isTargetable)
+            .map((p) => p.getPosition()),
+          occupied: new Set(this.enemyUnits.filter((u) => u.active).map((u) => u.area)),
+          sector: this.currentSector,
+          repairing: this.fieldRepair,
+        });
+      }
+      const eye = this.cameraController.camera.position;
+      for (const enemy of this.enemyUnits) enemy.viewFrom(eye);
     }
 
     if (this.lighting && this.playerMech) {
@@ -1006,7 +1033,20 @@ export class GameEngine {
       for (const finish of this.hangarFinishes) finish.uniforms.uTime.value += time.rawDeltaSeconds;
       this.inspection.render(time.rawDeltaSeconds);
     } else {
-      this.postProcessing.render(this.scene, this.cameraController.camera);
+      const camera = this.cameraController.camera;
+      if (this.environment && this.lighting && this.playerMech && this.renderer) {
+        const { view } = this.environment;
+        view.update(
+          camera,
+          this.playerMech.object3D.position,
+          this.lighting.fog.density,
+          this.renderer.height * this.renderer.effectivePixelRatio,
+        );
+        for (const enemy of this.enemyUnits) enemy.prepareRender(view);
+        this.lighting.prepareShadows(this.gameLoop?.isPaused ? 0 : time.rawDeltaSeconds);
+      }
+      updateWorldRoots(this.scene);
+      this.postProcessing.render(this.scene, camera);
       if (this.renderer && !this.gameLoop?.isPaused)
         this.qualityManager?.trackFrame(
           time.rawDeltaSeconds * 1000,
@@ -1039,8 +1079,8 @@ export class GameEngine {
   }
 
   /** The sound of an explosion and the jolt it sends through the ground. */
-  private blastAt(at: THREE.Vector3, size: number): void {
-    this.battleAudio?.blast(at, size);
+  private blastAt(at: THREE.Vector3, size: number, source?: 'artillery'): void {
+    this.battleAudio?.blast(at, size, source);
     const closeness = 1 - this.distanceToPlayer(at) / (34 * size);
     if (closeness > 0) this.cameraController?.addShake(closeness ** 2 * 0.12 * size);
   }
@@ -1079,6 +1119,9 @@ export class GameEngine {
     }
     if (this.inputManager.isActionPressed('toggleCockpit')) {
       this.toggleCockpit();
+    }
+    if (this.mode === 'patrol' && this.inputManager.isActionPressed('toggleMap')) {
+      this.events.emit('patrol:toggleMap', undefined);
     }
     if (this.inputManager.isActionPressed('toggleTime')) {
       this.events.emit('world:changed', {
@@ -1187,6 +1230,8 @@ export class GameEngine {
 
   private handleContextRestored(): void {
     this.logger.info('WebGL context restored.');
+    this.telemetry?.invalidateHardwareInfo();
+    if (this.lighting) this.lighting.sunLight.shadow.needsUpdate = true;
     if (this.phase === 'playing') {
       this.gameLoop?.setPaused(false);
     }
@@ -1239,9 +1284,9 @@ export class GameEngine {
         onNotice: (notice) => this.events.emit('siege:notice', notice),
         onMap: (blips) => this.events.emit('siege:map', { blips }),
         onOver: () => this.debrief(),
-        onBlast: (at, size) => {
+        onBlast: (at, size, source) => {
           this.terrain?.plantPoolRipple(at.x, at.z, 1.4);
-          this.blastAt(at, size);
+          this.blastAt(at, size, source);
         },
         onShell: (from, to, seconds) => {
           if (!this.inCoopBattle || !this.room?.isHost) return;
@@ -1293,6 +1338,12 @@ export class GameEngine {
     const { siege } = this;
     if (!siege) return;
     const squad = this.musterSquad(dt);
+    // In co-op each pilot owns their hull, including repairs away from the fortress.
+    this.fieldRepair =
+      this.mode === 'patrol' &&
+      !!squad.self &&
+      onServicePad(squad.self.position) &&
+      !!this.engagement?.incoming.repair(14 * dt);
     if (this.mode === 'patrol' && (!this.inCoopBattle || this.room?.isHost))
       this.fieldBattery.step(dt, this.enemyUnits, squad.pilots, (gun, at) =>
         siege.bombard(gun, at),

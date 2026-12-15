@@ -34,7 +34,7 @@ export interface SiegeHooks {
   onMap(blips: readonly SiegeBlip[]): void;
   onOver(won: boolean): void;
   /** Sound and shake of an explosion. */
-  onBlast(at: THREE.Vector3, size: number): void;
+  onBlast(at: THREE.Vector3, size: number, source?: 'artillery'): void;
   /** A shell has left the gun, so other players can see it too. */
   onShell(from: THREE.Vector3, to: THREE.Vector3, seconds: number): void;
   hurtPilot(pilot: PilotView, damage: number, at: THREE.Vector3): void;
@@ -91,7 +91,15 @@ export class SiegeBattle {
     private readonly hooks: SiegeHooks,
   ) {
     const { scene, physics, fortress, bullets, smoke, audio } = world;
-    this.barrage = new LegionBarrage(scene, { onLand: (at) => this.land(at) }, smoke);
+    this.barrage = new LegionBarrage(
+      scene,
+      {
+        onLand: (at) => this.land(at),
+        onApproach: (to, position, left) => audio?.incoming(to, position, left),
+        onStow: (to) => audio?.endIncoming(to),
+      },
+      smoke,
+    );
     this.towers = new TowerGuns(scene, physics, fortress, (aim, beat, spread) => {
       // Seat 0 means the host's side, without a hit marker on anyone's screen.
       bullets.fire(aim, beat, spread, 0);
@@ -208,13 +216,13 @@ export class SiegeBattle {
     const from = unit.getMuzzlePosition(new THREE.Vector3());
     const seconds = this.barrage.launch(from, to);
     if (!seconds) return;
-    this.showLaunch(from, to, seconds);
+    this.showLaunch(from, to);
     this.hooks.onShell(from, to, seconds);
   }
 
   /** Shows a shell that the host has fired. */
   showShell(from: THREE.Vector3, to: THREE.Vector3, seconds: number): void {
-    if (this.barrage.launch(from, to, seconds)) this.showLaunch(from, to, seconds);
+    if (this.barrage.launch(from, to, seconds)) this.showLaunch(from, to);
   }
 
   dispose(): void {
@@ -223,12 +231,11 @@ export class SiegeBattle {
     this.world.fortress.onBreak = this.world.fortress.onRise = undefined;
   }
 
-  private showLaunch(from: THREE.Vector3, to: THREE.Vector3, seconds: number): void {
+  private showLaunch(from: THREE.Vector3, to: THREE.Vector3): void {
     const { effects, audio } = this.world;
     const up = this.point.subVectors(to, from).setY(0).normalize().setY(1.1).normalize();
     effects.legionMuzzle(from, up, 1);
     audio?.skorpionLaunch(from);
-    audio?.incoming(to, seconds);
   }
 
   private land(at: THREE.Vector3): void {
@@ -238,7 +245,7 @@ export class SiegeBattle {
       filterGroups: COLLISION_GROUPS.CAMERA_RAY_FILTER,
     });
     effects.impact(at, UP, 1.7, hit ? hitSurface(hit.collider) : undefined);
-    this.hooks.onBlast(at, 1.9);
+    this.hooks.onBlast(at, 1.9, 'artillery');
     if (this.follower) return;
     this.hurtAround(at, SHELL_BLAST_METRES, SHELL_PILOT_DAMAGE);
     if (!this.active || this.decided) return;

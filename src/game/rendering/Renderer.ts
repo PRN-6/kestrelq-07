@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { QualityPresetConfig, RendererHardwareInfo } from '@/types/engine';
 import { clamp } from '@/utils/math';
+import { createGameContext, describeGraphicsDevice } from './GraphicsDevice';
 
 export interface RendererDrawStats {
   readonly drawCalls: number;
@@ -21,17 +22,15 @@ export class Renderer {
   private contextLostHandler: ((event: Event) => void) | null = null;
   private contextRestoredHandler: (() => void) | null = null;
   private disposed = false;
+  private readonly fallback: boolean;
 
   constructor(container: HTMLElement, onContextLost?: () => void, onContextRestored?: () => void) {
     this.container = container;
 
-    this.instance = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-      stencil: false,
-    });
-
-    this.canvas = this.instance.domElement;
+    this.canvas = document.createElement('canvas');
+    const { context, fallback } = createGameContext(this.canvas);
+    this.fallback = fallback;
+    this.instance = new THREE.WebGLRenderer({ canvas: this.canvas, context, antialias: true });
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';
     this.canvas.style.display = 'block';
@@ -135,6 +134,7 @@ export class Renderer {
       api: isWebGL2 ? 'WebGL 2.0' : 'WebGL 1.0',
       vendor,
       renderer,
+      ...describeGraphicsDevice(renderer, this.fallback),
       pixelRatio: this.instance.getPixelRatio(),
       viewportWidth: this.viewportWidth,
       viewportHeight: this.viewportHeight,

@@ -78,6 +78,13 @@ const HALF_VIEW = Math.PI / 3;
 const ALIGNMENT = 0.12;
 const CONTACT_REACH = 3.3;
 
+/** Light machines fire in short strings. Heavier machines keep their single attacks. */
+const BURSTS: Partial<Record<LegionUnitId, { count: number; gap: number }>> = {
+  ameise: { count: 2, gap: 0.18 },
+  grauwolf: { count: 3, gap: 0.15 },
+  phonix: { count: 4, gap: 0.12 },
+};
+
 /** One fixed-step decision drives both the visible sensor and the attack. */
 export class LegionAwareness {
   state: Contact = 'patrol';
@@ -93,6 +100,13 @@ export class LegionAwareness {
   holdFire = false;
   readonly weight: number;
   pulseSpeed: number;
+  /** Damage of the individual pulse just released. */
+  pulseDamage: number;
+  private readonly burstCount: number;
+  private readonly burstGap: number;
+  private pulsesLeft = 0;
+  private scouted = false;
+  private readonly lastContact = new THREE.Vector3();
   private readonly previous = new THREE.Vector3();
   private readonly drift = new THREE.Vector3();
   private readonly aim = new THREE.Vector3();
@@ -120,6 +134,10 @@ export class LegionAwareness {
     };
     this.pulseSpeed = this.tuning.pulseSpeed;
     this.weight = GUN_WEIGHT[spec.id];
+    this.pulseDamage = this.profile.damage;
+    const burst = BURSTS[spec.id];
+    this.burstCount = burst ? burst.count + (threat === 'hard' ? 1 : 0) : 1;
+    this.burstGap = (burst?.gap ?? 0) * (threat === 'hard' ? 0.85 : 1);
   }
 
   /** Back to the gunnery of a lone sentry. */
@@ -134,6 +152,9 @@ export class LegionAwareness {
     this.charge = this.memory = this.cooldown = this.scanTime = this.yaw = this.pitch = 0;
     this.lastKnown.set(0, 0, 0);
     this.pulseReach = 0;
+    this.pulsesLeft = 0;
+    this.scouted = false;
+    this.pulseDamage = this.profile.damage;
     this.drift.set(0, 0, 0);
     this.seen = false;
   }
@@ -208,18 +229,43 @@ export class LegionAwareness {
       Math.abs(targetPitch - this.pitch) < ALIGNMENT;
     const maxReach = this.spec.id === 'mine' ? CONTACT_REACH : this.profile.sight;
     const inReach = distance <= maxReach;
-    if (!visible || !inReach || !aligned || this.cooldown > 0 || this.holdFire) {
+    // Never transfer a partly fired burst to a building or a new, distant pilot.
+    const lostContact =
+      this.pulsesLeft > 0 &&
+      player &&
+      (player.structure !== undefined || this.lastContact.distanceToSquared(player) > 16);
+    if (!player || !visible || !inReach || !aligned || this.holdFire || lostContact) {
+      if (this.pulsesLeft > 0) this.cooldown = this.profile.recovery;
+      this.pulsesLeft = 0;
+      if (!visible || lostContact) this.scouted = false;
       this.charge = 0;
       return false;
     }
+    if (!this.pulsesLeft && this.cooldown > 0) return false;
     this.state = 'charging';
-    this.charge += dt / this.profile.windup;
-    if (this.charge < 1) return false;
-    this.cooldown = this.profile.recovery;
+    if (this.pulsesLeft > 0) {
+      this.lastContact.copy(player);
+      if (this.cooldown > 1e-6) return false;
+    } else {
+      this.charge += dt / this.profile.windup;
+      if (this.charge < 1) return false;
+      // Scouts open with one warning shot. Continuous contact unlocks their burst.
+      const probing = this.spec.id === 'ameise' && !this.scouted;
+      this.scouted = player.structure === undefined;
+      this.pulsesLeft = probing || !this.scouted ? 1 : this.burstCount;
+      this.lastContact.copy(player);
+      this.pulseDamage =
+        this.pulsesLeft === 1
+          ? this.profile.damage
+          : Math.round((this.profile.damage * 1.35) / this.pulsesLeft);
+    }
+    this.pulsesLeft--;
+    // Keep the red lock and siege firing slot until the last pulse.
+    this.charge = this.pulsesLeft > 0 ? 1 : 0;
+    this.state = this.pulsesLeft > 0 ? 'charging' : 'tracking';
+    this.cooldown = this.pulsesLeft > 0 ? this.burstGap : this.profile.recovery;
     // Expire just past the contact so a missed pulse stops warning the pilot.
     this.pulseReach = Math.min(maxReach, distance + 3);
-    this.charge = 0;
-    this.state = 'tracking';
     if (this.lead > 0) this.direction.subVectors(this.aim, this.origin).normalize();
     return true;
   }

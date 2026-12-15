@@ -7,6 +7,7 @@ import { LegionAwareness, type LegionTarget } from './LegionAwareness';
 import { LegionCollapse } from '@/game/entities/enemies/LegionCollapse';
 import type { UnitState } from '@/game/net/messages';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import type { WorldView } from '@/game/rendering/WorldView';
 import { LegionDetail } from '@/game/entities/enemies/LegionDetail';
 import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
 import { LegionRig } from '@/game/entities/enemies/LegionRig';
@@ -39,11 +40,18 @@ export interface MarchOrders {
   shootOnMove: boolean;
   /** Turns the hull to the target instead of the way it walks. */
   faceTarget: boolean;
-  /** Sideways velocity on top of the march, to dodge or to keep apart. */
+  /** Extra velocity to keep marching units apart. */
   readonly nudge: { x: number; z: number };
   /** Raises the gun this far, in degrees, for firing over the horizon. */
   elevation: number | null;
 }
+
+const DODGE_SECONDS = 0.42;
+const DODGE_CHANCE: Partial<Record<LegionUnitSpec['id'], number>> = {
+  ameise: 0.25,
+  grauwolf: 0.34,
+  phonix: 0.46,
+};
 
 export class EnemyUnit implements EnemyUnitEntity {
   readonly id: string;
@@ -97,16 +105,21 @@ export class EnemyUnit implements EnemyUnitEntity {
   private turretPitchDeg = 2;
   private waypointIndex = 0;
   private waitTimer = 0;
+  private dodgeRest = 0;
+  private dodgeTime = 0;
+  private readonly sidestep = new THREE.Vector3();
 
   private visualGroundY = 0;
   private readonly maxIntegrity: number;
   private integrity: number;
   private collapse: LegionCollapse | null = null;
   private readonly detail: LegionDetail;
+  private distant = false;
   private wreckAge = 0;
   /** Recoil of the whole chassis after a hit, in degrees of pitch and roll. */
   private readonly flinch = { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 };
   private readonly random: () => number;
+  private readonly dodgeRandom: () => number;
   private disposed = false;
 
   constructor(
@@ -144,6 +157,11 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.integrity = this.maxIntegrity;
     this.random = randomStream(
       [...config.instanceId].reduce((n, c) => n * 31 + c.charCodeAt(0), 7),
+    );
+    // Dodge rolls run only on the host. Keep them separate from wreck animation.
+    this.dodgeRandom = randomStream(
+      // Keep the last digits of long deployment IDs so patrols roll independently.
+      [...config.instanceId].reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), 7),
     );
     scene.add(this.object3D);
 
@@ -261,6 +279,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   setRemoteControlled(remote: boolean): void {
     if (this.remoteControlled === remote) return;
     this.remoteControlled = remote;
+    this.dodgeTime = this.dodgeRest = 0;
     this.hasRemoteState = false;
     this.remoteAlert = 0;
     this.remoteAgeSec = 0;
@@ -421,7 +440,9 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   private station(spawn: Vector3Snapshot, yawRad: number): void {
+    this.dodgeTime = this.dodgeRest = 0;
     this.onField = true;
+    this.distant = false;
     this.object3D.visible = true;
     this.physicsBody.rigidBody.setEnabled(true);
     this.integrity = this.maxIntegrity;
@@ -484,6 +505,58 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.rig.applyNeutral();
     this.rig.setTurret(0, 2);
     this.locomotion.reset(this.rig, this.object3D.position, this.yawRad);
+  }
+
+  get canDodge(): boolean {
+    return (
+      this.active &&
+      !this.remoteControlled &&
+      this.dodgeRest <= 0 &&
+      DODGE_CHANCE[this.spec.id] !== undefined
+    );
+  }
+
+  /** A failed roll also costs a cooldown, so sustained fire cannot force a dodge. */
+  tryDodge(direction: Vector3Snapshot, skill = 0): void {
+    if (!this.canDodge || Math.hypot(direction.x, direction.z) < 0.01) return;
+    this.dodgeRest = 2.15 + this.dodgeRandom() * 1.65 - skill * 0.55;
+    const chance = DODGE_CHANCE[this.spec.id]! + (this.threat === 'hard' ? 0.1 : 0) + skill * 0.14;
+    if (this.dodgeRandom() >= chance) return;
+
+    const speed = this.spec.patrolSpeedMps * 1.7;
+    const step = this.sidestep.set(-direction.z, 0, direction.x).normalize();
+    if (this.dodgeRandom() < 0.5) step.negate();
+    const distance = speed * DODGE_SECONDS;
+    if (!this.roomToDodge(step, distance) && !this.roomToDodge(step.negate(), distance)) return;
+    step.multiplyScalar(speed);
+    this.dodgeTime = DODGE_SECONDS;
+  }
+
+  private roomToDodge(side: THREE.Vector3, distance: number): boolean {
+    const { collider, rigidBody } = this.physicsBody;
+    // Sweep the hull, including its width, then rule out a drop or steep bank.
+    const obstacle = this.physicsWorld.world.castShape(
+      collider.translation(),
+      collider.rotation(),
+      side,
+      collider.shape,
+      0,
+      distance,
+      false,
+      undefined,
+      COLLISION_GROUPS.HOSTILE_RAY_FILTER,
+      undefined,
+      rigidBody,
+    );
+    if (obstacle) return false;
+    const pos = rigidBody.translation();
+    const ground = this.physicsWorld.castRay(
+      { x: pos.x + side.x * distance, y: pos.y + 0.65, z: pos.z + side.z * distance },
+      { x: 0, y: -1, z: 0 },
+      this.spec.chassisRideHeight + 1.65,
+      { filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER },
+    );
+    return !!ground && ground.normal.y > 0.7 && Math.abs(ground.point.y - this.supportGroundY) < 1;
   }
 
   fixedUpdate(fixedDt: number): void {
@@ -619,10 +692,16 @@ export class EnemyUnit implements EnemyUnitEntity {
     let wishZ = 0;
     this.yawRate = 0;
     const isHard = this.threat === 'hard';
+    this.dodgeRest = Math.max(0, this.dodgeRest - fixedDt);
+    const dodging = this.dodgeTime > 0;
     const hold = isHard
       ? contact.state === 'charging'
       : contact.state === 'charging' || contact.state === 'search';
-    if (orders) {
+    if (dodging) {
+      this.dodgeTime -= fixedDt;
+      wishX = this.sidestep.x;
+      wishZ = this.sidestep.z;
+    } else if (orders) {
       const wish = this.march(orders, pos, contact.state === 'charging', fixedDt);
       wishX = wish.x;
       wishZ = wish.z;
@@ -659,7 +738,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       }
     }
 
-    const blend = 1 - Math.exp(-8 * fixedDt);
+    const blend = 1 - Math.exp(-(dodging ? 18 : 8) * fixedDt);
     this.velocityX = vel.x + (wishX - vel.x) * blend;
     this.velocityZ = vel.z + (wishZ - vel.z) * blend;
 
@@ -707,11 +786,28 @@ export class EnemyUnit implements EnemyUnitEntity {
     return { x: x + nudge.x, z: z + nudge.z };
   }
 
+  /** Visibility only affects rendering. Patrol, collision and network
+   * updates continue even when the whole rig is outside the view. */
+  prepareRender(view: WorldView) {
+    if (this.disposed || !this.onField) return;
+    const point = this.object3D.position;
+    const reach = 6 + this.spec.hullRadius * 3;
+    this.object3D.visible = view.visible(point, reach);
+    this.detail.setShadows(view.near(point, reach));
+  }
+
   /** Spends fewer triangles on machines that are far from the camera. */
   viewFrom(camera: Vector3Snapshot): void {
-    if (this.disposed || !this.onField) return;
+    // Wreckage keeps every piece as it breaks apart.
+    if (this.disposed || !this.onField || this.collapse) return;
     const { x, y, z } = this.object3D.position;
     const distance = Math.hypot(camera.x - x, camera.y - y, camera.z - z);
+    // Keep patrol physics and co-op aiming live. Foot placement only matters
+    // near the camera, and must restart at the new position on approach.
+    const distant = distance > 350;
+    if (this.distant && !distant)
+      this.locomotion.reset(this.rig, this.object3D.position, this.yawRad);
+    this.distant = distant;
     this.detail.view(Math.max(1, distance - this.spec.hullRadius));
   }
 
@@ -732,8 +828,10 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.visualGroundY = damp(this.visualGroundY, this.supportGroundY, 18, dt);
     this.object3D.position.set(this.interpolatedPos.x, this.visualGroundY, this.interpolatedPos.z);
     this.object3D.rotation.y = this.yawRad;
-    this.object3D.updateMatrixWorld(true);
-
+    if (this.distant) {
+      this.rig.setTurret(this.turretYawDeg, this.turretPitchDeg);
+      return;
+    }
     const chassisCompression = clamp(
       this.interpolatedPos.y - this.spec.chassisRideHeight - this.visualGroundY,
       -0.22,

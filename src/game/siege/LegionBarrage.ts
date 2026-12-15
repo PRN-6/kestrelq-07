@@ -23,6 +23,8 @@ interface Slot extends FallingShell {
 
 export interface BarrageHooks {
   onLand(point: THREE.Vector3): void;
+  onApproach?(destination: THREE.Vector3, position: THREE.Vector3, secondsLeft: number): void;
+  onStow?(destination: THREE.Vector3): void;
 }
 
 /** How long a lobbed shell is in the air. Longer shots climb higher. */
@@ -100,6 +102,8 @@ export class LegionBarrage {
         .setY(climb - GRAVITY * t)
         .normalize();
       body.quaternion.setFromUnitVectors(this.ahead, this.velocity);
+      const remaining = seconds - t;
+      this.hooks.onApproach?.(to, body.position, remaining);
       slot.warning.material.uniforms.uProgress!.value = t / seconds;
       slot.sinceTrail += dt;
       // Smoke on the way up shows the pilot where the battery stands.
@@ -110,6 +114,21 @@ export class LegionBarrage {
           ...{ x, y, z, rise: 0.25, spread: 0.12, life: 3.4 },
           ...{ size: 0.42, heat: t < 0.25 ? 0.7 : 0, opacity: 0.42 * (1 - t / 2.1) },
         });
+      } else if (this.smoke && remaining < 1.25 && slot.sinceTrail > 0.032) {
+        // Brief glowing wake on descent, distinct from the long launch plume.
+        slot.sinceTrail = 0;
+        const { x, y, z } = body.position;
+        this.smoke.emit({
+          x,
+          y,
+          z,
+          rise: 0.1,
+          spread: 0.04,
+          life: 0.36,
+          size: 0.36 + 0.2 * (1 - remaining / 1.25),
+          heat: 0.88,
+          opacity: 0.34,
+        });
       }
     }
   }
@@ -119,6 +138,7 @@ export class LegionBarrage {
   }
 
   dispose(): void {
+    this.reset();
     for (const { body, warning } of this.slots) {
       body.removeFromParent();
       warning.removeFromParent();
@@ -131,6 +151,7 @@ export class LegionBarrage {
   }
 
   private stow(slot: Slot): void {
+    if (slot.live) this.hooks.onStow?.(slot.to);
     slot.live = false;
     slot.body.visible = slot.warning.visible = false;
   }

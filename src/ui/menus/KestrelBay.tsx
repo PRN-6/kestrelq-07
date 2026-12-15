@@ -115,12 +115,22 @@ function Slider({
 }
 function Counters({ triangles, textureBytes }: { triangles: number; textureBytes: number }) {
   const stats = useGameStore((s) => s.stats);
+  const device = stats?.rendererInfo;
   return (
     <div className="k-stats" title={stats?.rendererInfo.renderer}>
       <Icon name="pulse" />
       <b>{stats?.fps ?? '–'}</b> FPS <i />
       <b>{triangles.toLocaleString('en-US')}</b> TRIS <i />
       <b>{stats?.drawCalls ?? '–'}</b> CALLS
+      {device && (
+        <span className="k-device" data-mode={device.graphicsMode} title={device.renderer}>
+          {device.graphicsMode === 'software'
+            ? 'Software rendering'
+            : device.graphicsMode === 'compatibility'
+              ? 'GPU fallback'
+              : `GPU · ${device.gpuName ?? 'Name hidden'}`}
+        </span>
+      )}
       <span className="k-vram" title="Transcoded model textures including mipmaps">
         <i />
         <b>{(textureBytes / 1048576).toFixed(2)}</b> MiB TEX

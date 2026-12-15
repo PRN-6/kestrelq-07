@@ -4,14 +4,16 @@ import * as THREE from 'three';
 export const SUN_OFFSET = new THREE.Vector3(30, 28, -58);
 export const SUN_DIRECTION = SUN_OFFSET.clone().normalize();
 
+export const FOG_FALLOFF = 0.019;
+
 /** Low haze follows the sky colour. The dome and shaft pass supply directional glow. */
 const FOG_FRAGMENT = /* glsl */ `
 #ifdef USE_FOG
   vec3 fogRay = vFogView * mat3( viewMatrix );
   float fogRange = length( fogRay );
   vec3 fogDirection = fogRay / max( fogRange, .001 );
-  float fogClimb = fogRay.y * .019;
-  float fogColumn = exp( - max( cameraPosition.y, 0. ) * .019 )
+  float fogClimb = fogRay.y * ${FOG_FALLOFF};
+  float fogColumn = exp( - max( cameraPosition.y, 0. ) * ${FOG_FALLOFF} )
     * ( abs( fogClimb ) > .001 ? ( 1. - exp( - fogClimb ) ) / fogClimb : 1. );
   float fogDepth = fogDensity * fogRange * min( fogColumn, 1.6 );
   float fogFactor = 1. - exp( - fogDepth * fogDepth - fogDepth * .035 );

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FIELD_GLSL, HEIGHT_GLSL, type GroundSurface } from './GroundSurface';
+import { FIELD_GLSL, HEIGHT_GLSL, VIEW_GLSL, type GroundSurface } from './GroundSurface';
 import { TRACK_GLSL } from './Footprints';
 import { randomStream } from './Valley';
 
@@ -58,6 +58,7 @@ export function litter(
       HEIGHT_GLSL +
       TRACK_GLSL +
       FIELD_GLSL +
+      VIEW_GLSL +
       `
      uniform vec2 focus;
      attribute vec4 seedData;
@@ -71,6 +72,7 @@ export function litter(
      vec2 local=mod(seedData.xy*34.-focus,34.)-17.;
      vec2 root=local+focus;
      vec4 frame=groundAt(root);
+     if(length(local)>16.5||outOfView(vec3(root.x,frame.x,root.y),.5)) SKIP_UNSEEN
      float angle=seedData.z*6.283185;
      mat2 spin=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
      objectNormal.xz=spin*objectNormal.xz;

@@ -1,9 +1,12 @@
 import { ENGINE_CONFIG } from '@/config/engineConfig';
+import { WorldView } from '@/game/rendering/WorldView';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Scenery, weathered } from './Scenery';
 import type { SandboxTerrain } from '../terrain/SandboxTerrain';
 import { vegetation } from './Vegetation';
 import { buildRailDistrict } from './RailDistrict';
+import { buildFrontier } from './FrontierDistricts';
+import { buildEastgate } from './Eastgate';
 import { Godown } from './Godown';
 import { addSmoke } from './Atmosphere';
 import { Fortress } from '@/game/siege/Fortress';
@@ -64,10 +67,12 @@ function crateGeometry(size: number, heavy: boolean) {
 }
 
 export class SandboxEnvironment {
+  readonly view = new WorldView();
   readonly group = new THREE.Group();
   readonly fortress: Fortress;
   readonly godown: Godown;
   private readonly scenery: Scenery;
+  private readonly turbines: THREE.Group[];
   private readonly time: { value: number };
   private readonly dynamicProps: DynamicPropEntry[] = [];
   private readonly scene: THREE.Scene;
@@ -80,12 +85,17 @@ export class SandboxEnvironment {
 
     this.scenery = new Scenery(physicsWorld, terrain?.weather, terrain?.cover);
     buildRailDistrict(this.scenery);
+    this.turbines = buildFrontier(this.scenery);
+    buildEastgate(this.scenery);
     this.fortress = new Fortress(this.group, physicsWorld, this.scenery);
     this.godown = new Godown(this.group, physicsWorld, this.scenery);
     this.time = vegetation(this.scenery, terrain);
     terrain?.attachRoadsideEcosystem((x, z, r) => this.scenery.clear(x, z, r));
     addSmoke(this.scenery, this.time);
-    this.scenery.finish();
+    this.scenery.finish(this.view);
+    if (terrain) {
+      for (const tile of terrain.surface.base.children) this.view.addFixed(tile);
+    }
     this.group.add(this.scenery.group);
     this.buildDynamicPhysicsProps();
 
@@ -94,6 +104,9 @@ export class SandboxEnvironment {
 
   fixedUpdate(): void {
     this.time.value += ENGINE_CONFIG.fixedTimeStepSeconds;
+    this.turbines.forEach((rotor, i) => {
+      rotor.rotation.z += (0.72 + i * 0.055) * ENGINE_CONFIG.fixedTimeStepSeconds;
+    });
     this.godown.fixedUpdate(ENGINE_CONFIG.fixedTimeStepSeconds);
     for (const prop of this.dynamicProps) {
       const pos = prop.body.rigidBody.translation();

@@ -1,0 +1,100 @@
+.patrol-heading {
+  position: absolute;
+  top: max(clamp(16px, 3vh, 42px), env(safe-area-inset-top));
+  left: max(var(--edge), env(safe-area-inset-left));
+  display: grid;
+  grid-template-columns: auto auto;
+  place-items: center start;
+  gap: 0.65em 1.1em;
+  color: var(--muted);
+  font-size: 0.77em;
+  font-weight: 700;
+  text-shadow:
+    0 1px 4px #000,
+    0 0 8px #000b;
+}
+.patrol-heading button {
+  pointer-events: auto;
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  border: 1px solid #e1f4ff44;
+  background: #07131b99;
+  padding: 0.68em 0.85em;
+  color: white;
+}
+.patrol-heading button:hover,
+.patrol-heading button[aria-expanded='true'] {
+  border-color: var(--mint);
+}
+.patrol-heading kbd {
+  color: var(--mint);
+  margin-right: 0.4em;
+}
+.patrol-heading strong {
+  grid-column: 1/-1;
+  color: #ffac8d;
+}
+.patrol-heading strong[data-clear='true'] {
+  color: var(--mint);
+}
+.patrol-chart {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  width: min(77vh, 90vw, 850px);
+  font-size: clamp(10px, 1.48vmin, 16px);
+  background: #08151cf7;
+  box-shadow: 0 12px 60px #010810b0;
+  border: 1px solid #8ea7a780;
+}
+.patrol-chart header,
+.patrol-chart footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1.1em 1.35em;
+  color: var(--muted);
+}
+.patrol-chart header b {
+  color: white;
+  letter-spacing: 0.18em;
+}
+.patrol-chart footer b {
+  font-size: 1.35em;
+}
+.patrol-sheet {
+  position: relative;
+  border-block: 1px solid #8ea7a760;
+}
+.patrol-sheet canvas {
+  width: 100%;
+}
+.patrol-sheet svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.patrol-sheet text {
+  font-size: 47px;
+  letter-spacing: 1.7px;
+  font-weight: 700;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: #09161c;
+  stroke-linejoin: round;
+  stroke-width: 13px;
+}
+@media (max-width: 600px) {
+  .patrol-heading span {
+    display: none;
+  }
+  .patrol-chart header,
+  .patrol-chart footer {
+    padding: 0.8em;
+    letter-spacing: 0;
+  }
+}

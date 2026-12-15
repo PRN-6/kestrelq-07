@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { patrolClearance } from '@/game/entities/enemies/LegionDeployment';
+import { DISTANT_LAYER } from '@/game/rendering/detailLevels';
 import {
   BRIDGE_Z,
   HALF,
@@ -9,16 +10,23 @@ import {
   noise,
   randomStream,
   ridgeHeight,
+  siteDistance,
   verge,
 } from '../terrain/Valley';
 import type { SandboxTerrain } from '../terrain/SandboxTerrain';
 import { TRACK_GLSL } from '../terrain/Footprints';
 import type { Scenery, Point } from './Scenery';
 import { ALPHA_CUT, FoliagePainter, foliageTexture, tileUv, type TileName } from './FoliageAtlas';
+import { MeadowField } from './MeadowField';
+import { paintCanopyShade, type ShadeCaster } from './CanopyShade';
 import { broadleaf, BROADLEAF_HEIGHT, conifer, CONIFER_HEIGHT, type TreeModel } from './TreeModels';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const FIR_GREEN = '#5f7a52';
+/** Larches turn gold among the evergreens. */
+const LARCH = new THREE.Color('#b08a34');
+/** Bramble, hazel and dogwood in their autumn colours. */
+const UNDERGROWTH = ['#a0522d', '#b5733a', '#8c3b26', '#a68a3c', '#6f7436', '#7d4a2a', '#5d6a34'];
 
 const FIR_TILES = ['firA', 'firB', 'firC'] as const;
 const PATCH = 48;
@@ -290,6 +298,7 @@ function growWoodland(): Woodland {
 export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
   const rng = randomStream(1187);
   const uplandRandom = randomStream(6719);
+  const frontierRandom = randomStream(9371);
   const { conifers, broadleaves, levels } = growWoodland();
   const atlas = foliageTexture(levels);
   const time = { value: 0 };
@@ -308,6 +317,8 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
   const white = new THREE.Color(0.72, 0.72, 0.72);
   const tint = new THREE.Color();
   const broad: Planted[] = [];
+  const casters: ShadeCaster[] = [];
+  const uplandFirs: Planted[] = [];
 
   const plantBroadleaf = (x: number, z: number, h: number, color: number, open = true) => {
     const y = heightAt(x, z);
@@ -327,7 +338,12 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
       // Keep the town's dense meadows on their original random stream.
       // The outer valley uses the camera-following grass and larger groves.
       const town = ix >= -3 && ix < 3 && iz >= -3 && iz < 3;
-      const random = town ? rng : uplandRandom;
+      // Outside the old valley, group four patches into one draw at distance.
+      // Separate seeds keep the original woodland intact as the world grows.
+      const frontier = Math.max(Math.abs(ix + 0.5), Math.abs(iz + 0.5)) * PATCH > 576;
+      if (frontier && (ix % 2 || iz % 2)) continue;
+      const scale = frontier ? 2 : 1;
+      const random = town ? rng : frontier ? frontierRandom : uplandRandom;
       const patch = new Grove();
       for (let k = 0; town && k < 1950; k++) {
         const x = (ix + rng()) * PATCH;
@@ -360,10 +376,15 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
 
       const firs: Planted[] = [];
       const density = noise(ix * 0.39, iz * 0.39);
-      const attempts = town ? 82 : Math.round(2 + 30 * density * density);
+      // Northern spruce forests give way to more open grassland in the south.
+      const attempts = town
+        ? 82
+        : frontier
+          ? Math.round(3 + (iz < 0 ? 79 : 45) * density ** 2)
+          : Math.round(2 + 30 * density * density);
       for (let i = 0; i < attempts; i++) {
-        const x = (ix + random()) * PATCH;
-        const z = (iz + random()) * PATCH;
+        const x = (ix + scale * random()) * PATCH;
+        const z = (iz + scale * random()) * PATCH;
         const d = Math.max(Math.abs(x), Math.abs(z));
         if (d < 110 && i > 12) continue;
         if (
@@ -383,14 +404,18 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
             tint: new THREE.Color(FIR_GREEN).multiplyScalar(0.72 + 0.6 * random()),
           };
           if (!open) continue;
+          if (!town && noise(x * 0.045 + 13, z * 0.045 - 5) > (frontier && z > 0 ? 0.42 : 0.68))
+            fir.tint.lerp(LARCH, 0.7);
           firs.push(fir);
           s.solid(x, y + h * 0.21, z, 0.43, h * 0.52, 0.43);
         } else plantBroadleaf(x, z, h, Math.floor(rng() * oak.length), open);
       }
       if (!firs.length) continue;
+      casters.push(...firs);
+      if (!town) uplandFirs.push(...firs);
       const lod = new THREE.LOD();
       lod.name = 'Firs';
-      lod.position.set((ix + 0.5) * PATCH, 2, (iz + 0.5) * PATCH);
+      lod.position.set((ix + scale * 0.5) * PATCH, 2, (iz + scale * 0.5) * PATCH);
       const near = new THREE.Group();
       firGeometry.forEach((geometry, kind) => {
         const trees = firs.filter((tree) => tree.kind === kind);
@@ -400,10 +425,11 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
       const distant = new Grove();
       for (const tree of firs) distantFir(distant, tree, 3);
       const far = distant.mesh(cards, 'Woodland • distant spruce');
+      far.layers.set(DISTANT_LAYER);
       near.position.copy(lod.position).negate();
       far.position.copy(near.position);
       lod.addLevel(near, 0);
-      lod.addLevel(far, 64, 0.06);
+      lod.addLevel(far, frontier ? 94 : 64, 0.06);
       s.group.add(lod);
     }
   }
@@ -421,17 +447,21 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
     const density = noise(x * 0.032, z * 0.032);
     const y = ridgeHeight(x, z);
     if (density < 0.2 + y * 0.004 || Math.abs(z - BRIDGE_Z) < 6) continue;
+    const h = 7 + farRandom() * 8 + density * 5;
+    casters.push({ x, z, h });
     distantFir(
       forest,
       {
-        ...{ x, y, z, h: 7 + farRandom() * 8 + density * 5, yaw: angle + farRandom() },
+        ...{ x, y, z, h, yaw: angle + farRandom() },
         kind: Math.floor(farRandom() * 3),
         tint: tint.set(FIR_GREEN).multiplyScalar(0.66 + farRandom() * 0.56),
       },
       2,
     );
   }
-  s.group.add(forest.mesh(cards, 'Woodland • valley rim'));
+  const rim = forest.mesh(cards, 'Woodland • valley rim');
+  rim.layers.set(DISTANT_LAYER);
+  s.group.add(rim);
 
   for (const [x, z, h, c] of [
     [-12, -4, 9, 0],
@@ -453,6 +483,15 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
     [79, 69, 13, 0],
   ] as const)
     plantBroadleaf(x, z, h, c);
+  undergrowth(s, cards, uplandFirs, casters);
+  for (const { x, z, h } of broad) casters.push({ x, z, h, crown: 0.36 });
+  if (terrain) {
+    terrain.surface.shade.value.dispose();
+    terrain.surface.shade.value = paintCanopyShade(casters);
+    const tufts = new MeadowField(atlas, s.field, terrain, time);
+    terrain.grass.extend(tufts);
+    s.group.add(tufts.mesh);
+  }
   // One draw per tree, so those outside the view cost nothing.
   const broadGeometry = broadleaves.map((tree) => tree.geometry());
   for (const tree of broad)
@@ -482,6 +521,72 @@ export function vegetation(s: Scenery, terrain?: SandboxTerrain) {
     }
   }
   return time;
+}
+
+/**
+ * Autumn bushes along the edges of the upland woods and in thickets out in the
+ * open. They are merged into a few large batches, so they cost few draw calls.
+ */
+function undergrowth(
+  s: Scenery,
+  cards: THREE.Material,
+  firs: readonly Planted[],
+  casters: ShadeCaster[],
+) {
+  const random = randomStream(9173);
+  const block = PATCH * 4;
+  const groves = new Map<string, Grove>();
+  const tint = new THREE.Color();
+  const free = (x: number, z: number) =>
+    Math.max(Math.abs(x), Math.abs(z)) < HALF - 4 &&
+    Math.max(Math.abs(x), Math.abs(z)) > 150 &&
+    verge(x, z) > 2.5 &&
+    siteDistance(x, z) > 14 &&
+    s.clear(x, z, 1.2) &&
+    patrolClearance(x, z) > 2;
+  const bush = (x: number, z: number, h: number) => {
+    const y = heightAt(x, z);
+    const key = `${Math.floor(x / block)},${Math.floor(z / block)}`;
+    let grove = groves.get(key);
+    if (!grove) groves.set(key, (grove = new Grove()));
+    const color = UNDERGROWTH[Math.floor(random() * UNDERGROWTH.length)]!;
+    tint.set(color).multiplyScalar(0.55 + random() * 0.4);
+    const tile = random() < 0.7 ? 'oak' : 'birch';
+    const yaw = random() * Math.PI;
+    const crown: Point = [x, y + h * 0.45, z];
+    for (let k = 0; k < 3; k++)
+      grove.card(tile, x, y - h * 0.1, z, h * 1.4, h, yaw + (k * Math.PI) / 3, tint, crown);
+    casters.push({ x, z, h, crown: 0.45 });
+  };
+  for (const fir of firs) {
+    const count = 1 + Math.floor(random() * 4);
+    for (let k = 0; k < count; k++) {
+      const a = random() * Math.PI * 2;
+      const r = 1.8 + random() * 5;
+      const x = fir.x + Math.cos(a) * r;
+      const z = fir.z + Math.sin(a) * r;
+      const h = 1.1 + random() * 1.8;
+      if (free(x, z)) bush(x, z, h);
+    }
+  }
+  for (let i = 0; i < 1400; i++) {
+    const cx = (random() * 2 - 1) * HALF;
+    const cz = (random() * 2 - 1) * HALF;
+    const thick = noise(cx * 0.021 + 31, cz * 0.021 + 7);
+    const size = 4 + Math.floor(random() * 9);
+    if (thick < 0.6) continue;
+    for (let k = 0; k < size; k++) {
+      const x = cx + (random() - 0.5) * 13;
+      const z = cz + (random() - 0.5) * 13;
+      const h = 0.9 + random() * 1.7;
+      if (free(x, z)) bush(x, z, h);
+    }
+  }
+  for (const grove of groves.values()) {
+    const mesh = grove.mesh(cards, 'Woodland • autumn undergrowth');
+    mesh.castShadow = true;
+    s.group.add(mesh);
+  }
 }
 
 function distantFir(grove: Grove, tree: Planted, planes: number) {

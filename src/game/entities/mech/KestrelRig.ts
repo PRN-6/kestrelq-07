@@ -155,6 +155,32 @@ function bindLinkage(root: THREE.Group, rig: MechRigHandles, id: LegId) {
 
 export type RigLegLinkage = ReturnType<typeof bindLinkage>;
 
+function meshBox(node: THREE.Object3D | undefined, toChassis: THREE.Matrix4) {
+  if (!(node instanceof THREE.Mesh)) return null;
+  const geometry = node.geometry as THREE.BufferGeometry;
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  return geometry.boundingBox!.clone().applyMatrix4(node.matrixWorld).applyMatrix4(toChassis);
+}
+
+/**
+ * Seats the grapple pods on the hull flanks beside the cockpit, below the
+ * turret ring and above the leg hydraulics. Returns the right-hand pod centre
+ * in chassis space. A wide lower frame becomes a shelf the pod sits on.
+ */
+function fitGrappleMount(root: THREE.Group, chassis: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const toChassis = chassis.matrixWorld.clone().invert();
+  const armor = meshBox(chassis.getObjectByName('Cockpit_Armor'), toChassis);
+  if (!armor) return new THREE.Vector3(0.94, 0.17, 0.02);
+  const frame = meshBox(chassis.getObjectByName('Main_Frame'), toChassis);
+  const x = armor.max.x + 0.11;
+  const y =
+    frame && frame.max.x > x - 0.02
+      ? frame.max.y + 0.115
+      : armor.min.y + 0.68 * (armor.max.y - armor.min.y);
+  return new THREE.Vector3(x, y, armor.min.z + 0.36 * (armor.max.z - armor.min.z));
+}
+
 /**
  * Rigid controls in degrees/metres plus analytical world-space leg IK for walking locomotion.
  * Bind transforms and hydraulic stroke limits are preserved for every GLB.
@@ -167,6 +193,8 @@ export class KestrelRig {
   readonly triangles: number;
   readonly textureBytes: number;
   readonly meshes: THREE.Mesh[] = [];
+  /** Right-hand grapple pod centre in chassis space. The left pod mirrors it. */
+  readonly grappleMount: THREE.Vector3;
 
   constructor(readonly root: THREE.Group) {
     this.handles = bindMechRigHandles(root);
@@ -175,6 +203,7 @@ export class KestrelRig {
     if (muzzleAnchor.parent !== this.recoil) throw new Error('Invalid recoil hierarchy');
     this.height = chassis.position.y;
     this.links = LEG_IDS.map((id) => bindLinkage(root, this.handles, id));
+    this.grappleMount = fitGrappleMount(root, chassis);
     let triangles = 0;
     const textures = new Set<THREE.CompressedTexture>();
     root.traverse((node) => {

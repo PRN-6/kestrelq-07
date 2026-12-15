@@ -9,6 +9,7 @@ import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
 import type { CombatHitInfo } from '@/types/engine';
 import { parseKestrel } from './parseKestrel';
+import { DISTRICTS } from '@/game/world/Frontier';
 
 const DT = 1 / 60;
 
@@ -28,6 +29,7 @@ describe('Hard-level area deployments & threat scaling', () => {
         'Eastern Silos',
         'Ring Road Checkpoints',
         'Upland Mills',
+        ...DISTRICTS.map((p) => p.name),
       ]),
     );
     expect(LEGION_DEPLOYMENTS.some((d) => d.threat === 'standard')).toBe(true);
@@ -58,6 +60,18 @@ describe('Hard-level area deployments & threat scaling', () => {
       total: 5,
     });
     expect(resolveCombatSector({ x: 320, y: 0, z: -320 }, mockUnits)).toBeNull();
+    for (const { name, x, z } of DISTRICTS) {
+      const here = { x, y: 0, z };
+      const guards = mockUnits.filter((u) => u.area === name);
+      expect(resolveCombatSector(here, mockUnits)).toEqual({
+        area: name,
+        threat: 'hard',
+        remaining: 2,
+        total: 2,
+      });
+      for (const guard of guards) guard.isDestroyed = true;
+      expect(resolveCombatSector(here, mockUnits)?.remaining).toBe(0);
+    }
   });
 
   it('scales hard-level armor, sensor range, pulse speed, damage, finish, and patrol speed', async () => {

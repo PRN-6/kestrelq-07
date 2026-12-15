@@ -30,8 +30,9 @@ export const SOUNDS = {
   overheat: { takes: ['overheat'], volume: 0.5 },
   weaponSwap: { takes: ['weapon-swap'], volume: 0.5 },
   blast: { takes: ['blast-a', 'blast-b'], volume: 0.95 },
-  blastHeavy: { takes: ['blast-heavy'], volume: 1 },
-  blastFar: { takes: ['blast-far'], volume: 0.75 },
+  blastHeavy: { takes: ['blast-heavy', 'blast-heavy-b'], volume: 1 },
+  blastArtillery: { takes: ['blast-artillery-a', 'blast-artillery-b'], volume: 1 },
+  blastFar: { takes: ['blast-far', 'blast-far-b'], volume: 0.8 },
   wallHit: { takes: ['wall-hit'], volume: 0.95 },
   bulletDirt: { takes: ['bullet-dirt'], volume: 0.4 },
   bulletMetal: { takes: ['bullet-metal-a', 'bullet-metal-b'], volume: 0.42 },
@@ -39,8 +40,8 @@ export const SOUNDS = {
   hullHit: { takes: ['hull-hit'], volume: 0.95 },
   legionGun: { takes: ['legion-gun'], volume: 0.8 },
   legionCannon: { takes: ['legion-cannon'], volume: 0.95 },
-  skorpionLaunch: { takes: ['skorpion-launch'], volume: 0.9 },
-  incoming: { takes: ['incoming'], volume: 0.8 },
+  skorpionLaunch: { takes: ['skorpion-launch', 'skorpion-launch-b'], volume: 0.94 },
+  incoming: { takes: ['incoming', 'incoming-b'], volume: 0.82 },
   flyby: { takes: ['flyby'], volume: 0.6 },
   siren: { takes: ['siren'], volume: 0.55 },
   alarm: { takes: ['alarm'], volume: 0.42, category: 'ui' },
@@ -109,7 +110,8 @@ export class SoundBank {
     };
   }
 
-  private nextTake(name: SoundName): string {
+  /** For moving voices, keep this take and its playback ID together. */
+  nextTake(name: SoundName): string {
     const { takes } = SOUNDS[name] as SoundSpec;
     const index = this.turn.get(name) ?? 0;
     this.turn.set(name, (index + 1) % takes.length);

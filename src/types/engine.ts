@@ -38,6 +38,8 @@ export interface RendererHardwareInfo {
   readonly api: string;
   readonly vendor: string;
   readonly renderer: string;
+  readonly gpuName: string | null;
+  readonly graphicsMode: 'standard' | 'compatibility' | 'software';
   readonly pixelRatio: number;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
@@ -147,6 +149,15 @@ export interface CombatSectorInfo {
 /** Free roam against the garrison, or holding the fortress against waves. */
 export type BattleMode = 'patrol' | 'siege';
 
+export interface PatrolMapInfo {
+  readonly position: Vector3Snapshot;
+  readonly heading: number;
+  readonly allies: readonly Vector3Snapshot[];
+  readonly occupied: ReadonlySet<string>;
+  readonly sector: CombatSectorInfo | null;
+  readonly repairing: boolean;
+}
+
 export type SiegePhase = 'prepare' | 'assault' | 'lull' | 'won' | 'lost';
 
 export interface SiegeInfo {
@@ -215,6 +226,8 @@ export interface EngineEventMap {
   'combat:target': { target: CombatTargetInfo | null };
   'combat:sector': { sector: CombatSectorInfo | null };
   'battle:mode': { mode: BattleMode };
+  'patrol:map': PatrolMapInfo;
+  'patrol:toggleMap': undefined;
   'siege:changed': SiegeInfo | null;
   'siege:notice': SiegeNotice;
   'siege:map': { blips: readonly SiegeBlip[] };

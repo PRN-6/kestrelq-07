@@ -206,7 +206,15 @@ export class LegionRig {
     }));
 
     let tris = 0;
+    // Armour, pipes and other accessories never move relative to their
+    // joint. Cache their local matrices, retaining the animated parent chain.
+    const moving = new Set([root, chassis, this.turretYaw, this.turretPitch]);
+    for (const link of this.links) {
+      for (const pivot of [link.root, link.hip, link.knee, link.foot, link.sleeve, link.rod])
+        if (pivot) moving.add(pivot);
+    }
     root.traverse((obj) => {
+      if (!moving.has(obj)) obj.matrixAutoUpdate = false;
       if (obj instanceof THREE.Mesh) {
         const mesh = obj as THREE.Mesh;
         this.meshes.push(mesh);
@@ -257,8 +265,6 @@ export class LegionRig {
       0,
       degToRad(clamp(pose.chassisRollDeg, LEGION_LIMITS.roll[0], LEGION_LIMITS.roll[1])),
     );
-    this.root.updateMatrixWorld(true);
-
     tempInvChassis.copy(this.chassis.quaternion).invert();
     this.root.getWorldQuaternion(tempRootInvQuat).invert();
 
@@ -294,7 +300,8 @@ export class LegionRig {
       this.solveLeg(link, tempAnkleTarget, ankleDeg, bankDeg);
     }
 
-    this.root.updateMatrixWorld(true);
+    // Joint queries update their own ancestor chains. The normal render
+    // pass propagates the finished pose to visible accessories once.
   }
 
   applyWreck(pose: LegionWreckPose): void {

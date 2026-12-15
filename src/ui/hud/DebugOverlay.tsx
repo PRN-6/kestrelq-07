@@ -64,8 +64,10 @@ export function DebugOverlay() {
           API: {stats.rendererInfo.api} ({stats.rendererInfo.viewportWidth}x
           {stats.rendererInfo.viewportHeight})
         </div>
-        <div className="truncate" title={stats.rendererInfo.renderer}>
-          GPU: {stats.rendererInfo.renderer}
+        <div className="break-words" title={stats.rendererInfo.renderer}>
+          GPU · {stats.rendererInfo.gpuName ?? 'Name hidden by browser'}
+          {stats.rendererInfo.graphicsMode === 'software' && ' · Software rendering'}
+          {stats.rendererInfo.graphicsMode === 'compatibility' && ' · Compatibility mode'}
         </div>
       </div>
     </div>

@@ -11,6 +11,15 @@ interface Point {
 const SPEED_OF_SOUND = 343;
 /** Sounds further off than this are not worth a voice. */
 const HEARING_RANGE = 900;
+/** Both incoming takes end on the impact frame. */
+const DESCENT_SECONDS = 2.6;
+
+interface Whistle {
+  readonly take: string;
+  readonly id: number;
+  volume: number;
+  pan: number;
+}
 
 export interface BattleAudioStats {
   blasts: number;
@@ -25,7 +34,7 @@ interface Pending {
   readonly name: SoundName;
   readonly volume: number;
   readonly rate: number;
-  readonly pan: number;
+  readonly origin: Point;
 }
 
 /**
@@ -39,6 +48,7 @@ export class BattleAudio {
   private readonly bank: SoundBank;
   private readonly frontLine: LoopVoice;
   private readonly pending: Pending[] = [];
+  private readonly whistles = new Map<Point, Whistle>();
   private readonly lastPlayed = new Map<string, number>();
   private readonly ear = { x: 0, y: 0, z: 0, rightX: 1, rightZ: 0 };
   private clock = 0;
@@ -68,7 +78,8 @@ export class BattleAudio {
       const entry = this.pending[i]!;
       if (entry.due > this.clock) continue;
       this.pending.splice(i, 1);
-      this.bank.play(entry.name, entry);
+      const { name, origin, volume, rate } = entry;
+      this.bank.play(name, { volume, rate, pan: this.pan(origin, this.distance(origin)) });
     }
     if (this.frontLevel !== this.frontTarget) {
       const step = dt * 0.4;
@@ -79,13 +90,14 @@ export class BattleAudio {
   }
 
   /** `size` 1 is one of our own shells. Bigger values are deeper and carry further. */
-  blast(at: Point, size = 1): void {
+  blast(at: Point, size = 1, source?: 'artillery'): void {
     const distance = this.distance(at);
     if (distance > HEARING_RANGE) return;
     this.stats.blasts += 1;
     const pitch = clamp(1.12 - size * 0.1, 0.72, 1.16) * this.wobble(0.05);
     const near = falloff(distance, 34 * size) * (1 - smoothstep(170, 330, distance));
-    this.place(size >= 1.5 ? 'blastHeavy' : 'blast', at, near, pitch, distance);
+    const close = source === 'artillery' ? 'blastArtillery' : size >= 1.5 ? 'blastHeavy' : 'blast';
+    this.place(close, at, near, pitch, distance);
     this.place(
       'blastFar',
       at,
@@ -137,22 +149,45 @@ export class BattleAudio {
 
   skorpionLaunch(at: Point): void {
     const distance = this.distance(at);
+    if (distance > HEARING_RANGE) return;
     this.stats.shots += 1;
-    this.place(
-      'skorpionLaunch',
-      at,
-      Math.max(0.16, falloff(distance, 130)),
-      this.wobble(0.04),
-      distance,
-    );
+    this.place('skorpionLaunch', at, falloff(distance, 215), this.wobble(0.04), distance);
   }
 
-  /** The whistle of a falling shell. The clip ends as it lands, `seconds` from now. */
-  incoming(at: Point, seconds: number): void {
-    const distance = this.distance(at);
-    const volume = falloff(distance, 26);
-    if (volume < 0.06 || !this.allow('incoming', 0.09)) return;
-    this.queue('incoming', volume, 1, this.pan(at, distance), Math.max(0, seconds - 2));
+  /** Each live barrage slot owns a stable destination, even in overlapping salvos. */
+  incoming(destination: Point, position: Point, secondsLeft: number): void {
+    if (this.disposed || secondsLeft > DESCENT_SECONDS || secondsLeft <= 0) return;
+    const voice = this.whistles.get(destination);
+    const distance = this.distance(position);
+    // Give a shell headed for the listener a clear lead-in while it is still high.
+    const reach = Math.min(distance, this.distance(destination) + 0.25 * distance);
+    const volume = falloff(reach, 42) * (1 - smoothstep(85, 130, reach));
+    const pan = this.pan(position, distance);
+    if (!voice) {
+      if (volume < 0.04 || secondsLeft < 0.06) return;
+      const take = this.bank.nextTake('incoming');
+      const id = this.audio.play(take, { volume, pan, offset: DESCENT_SECONDS - secondsLeft });
+      if (id !== null) {
+        this.whistles.set(destination, { take, id, volume, pan });
+        this.stats.last = 'incoming';
+      }
+      return;
+    }
+    if (Math.abs(volume - voice.volume) > 0.01) {
+      this.audio.setSoundVolume(voice.take, volume, voice.id);
+      voice.volume = volume;
+    }
+    if (Math.abs(pan - voice.pan) > 0.015) {
+      this.audio.setSoundPan(voice.take, pan, voice.id);
+      voice.pan = pan;
+    }
+  }
+
+  endIncoming(destination: Point): void {
+    const voice = this.whistles.get(destination);
+    if (!voice) return;
+    this.audio.stop(voice.take, voice.id);
+    this.whistles.delete(destination);
   }
 
   flyby(at: Point): void {
@@ -233,6 +268,7 @@ export class BattleAudio {
 
   /** Drops queued sounds and loops, for pausing or leaving the battle. */
   hush(): void {
+    for (const destination of this.whistles.keys()) this.endIncoming(destination);
     this.pending.length = 0;
     this.frontLevel = 0;
     this.frontLine.stop();
@@ -259,16 +295,16 @@ export class BattleAudio {
   }
 
   private place(name: SoundName, at: Point, volume: number, rate: number, travel: number): void {
-    if (volume < 0.02) return;
-    this.queue(name, volume, rate, this.pan(at, this.distance(at)), travel / SPEED_OF_SOUND);
-  }
-
-  private queue(name: SoundName, volume: number, rate: number, pan: number, delay: number): void {
-    if (this.disposed) return;
+    if (this.disposed || volume < 0.02) return;
     this.stats.last = name;
-    const entry = { due: this.clock + delay, name, volume, rate, pan };
-    if (delay < 0.03) this.bank.play(name, entry);
-    else if (this.pending.length < 48) this.pending.push(entry);
+    const delay = travel / SPEED_OF_SOUND;
+    if (delay < 0.03) {
+      this.bank.play(name, { volume, rate, pan: this.pan(at, this.distance(at)) });
+    } else if (this.pending.length < 48) {
+      // Sources often come from scratch vectors. Pan from the listener at arrival.
+      const origin = { x: at.x, y: at.y, z: at.z };
+      this.pending.push({ due: this.clock + delay, name, volume, rate, origin });
+    }
   }
 
   private distance(at: Point): number {

@@ -1,11 +1,14 @@
 import * as THREE from 'three';
+import { cityDistance, yardDistance } from '../Frontier';
 
 // All placement and collision samples are in metres. The centre road serves
 // as a flat calibration strip, even with the chassis suspension disabled.
-export const HALF = 576;
+export const HALF = 1152;
 export const SIZE = HALF * 2;
 export const BRIDGE_Z = -52;
-export const RING_ROADS = [234, 465] as const;
+export const PERIMETER = 1000;
+export const CORNER_REACH = 215;
+export const RING_ROADS = [234, 465, 740, PERIMETER] as const;
 export const RIM_START = HALF - 54;
 
 export function randomStream(seed: number) {
@@ -48,15 +51,23 @@ export function roadX(z: number) {
 export function crossZ(x: number) {
   return 39 + 10 * Math.sin(x * 0.046);
 }
-// Two winding loops link the four ends of the roads through town.
+// The last loop bows into the corners to serve all eight outlying districts.
 export function ringRadius(angle: number, radius: number) {
-  return radius + 18 * Math.sin(3 * angle) + 12 * Math.cos(5 * angle);
+  const extension = radius === PERIMETER ? CORNER_REACH * Math.sin(2 * angle) ** 2 : 0;
+  return radius + extension + 18 * Math.sin(3 * angle) + 12 * Math.cos(5 * angle);
 }
 export function verge(x: number, z: number) {
   const through = Math.min(Math.abs(x - roadX(z)) - 5.3, Math.abs(z - crossZ(x)) - 3.4);
   const r = Math.hypot(x, z);
   if (r < 160) return through;
-  const radial = r - ringRadius(Math.atan2(z, x), 0);
+  const angle = Math.atan2(z, x);
+  const radial = r - ringRadius(angle, 0);
+  if (radial > 600)
+    return Math.min(
+      through,
+      Math.abs(radial - RING_ROADS[2]) - 4.5,
+      Math.abs(radial - PERIMETER - CORNER_REACH * Math.sin(2 * angle) ** 2) - 4.5,
+    );
   return Math.min(
     through,
     Math.abs(radial - RING_ROADS[0]) - 4.5,
@@ -112,6 +123,14 @@ export function heightAt(x: number, z: number) {
     h += smooth((edge - 112) / 88) * smooth(shoulder / 56) * (hills - 4);
     h *= smooth(siteDistance(x, z) / 14);
   }
+  if (edge > 520) {
+    // A northern highland of folded ridges, easing into open pasture in the south.
+    const rise = smooth((edge - 520) / 155) * smooth(shoulder / 87);
+    const crest = 1 - Math.abs(2 * noise(x * 0.0046 + 17, z * 0.0046) - 1);
+    h += rise * (crest * crest * (7 + 19 * smooth((320 - z) / 840)) - 2);
+    h *= smooth(yardDistance(x, z) / 58);
+  }
+  h *= smooth((cityDistance(x, z) - 8) / 44);
   return (
     h + smooth((edge - RIM_START) / (HALF - RIM_START)) * (9 + noise(x * 0.044, z * 0.044) * 9)
   );
@@ -138,8 +157,9 @@ export function ridgeHeight(x: number, z: number) {
 
 // The first three channels tile in world space. Alpha spans the entire valley
 // and follows the actual meadow distribution, with bare soil inside each hollow.
+const fieldSize = 1024;
 function fieldPixels() {
-  const size = 512;
+  const size = fieldSize;
   const data = new Uint8Array(size * size * 4);
   const rng = randomStream(931);
   for (let j = 0; j < size; j++) {
@@ -153,6 +173,8 @@ function fieldPixels() {
       const x = ((i + 0.5) / size - 0.5) * SIZE,
         z = ((j + 0.5) / size - 0.5) * SIZE;
       let cover = meadow(x, z);
+      cover *= smooth((cityDistance(x, z) - 5) / 10);
+      cover *= smooth((yardDistance(x, z) + 7) / 14);
       if (Math.max(Math.abs(x), Math.abs(z)) < hollowExtent) {
         for (const [cx, cz, r] of hollows) {
           const d = ((cx - x) ** 2 + (cz - z) ** 2) / (r * r);
@@ -172,7 +194,7 @@ function fieldPixels() {
 let pixels: Uint8Array<ArrayBuffer> | undefined;
 export function fieldMap() {
   pixels ??= fieldPixels();
-  const texture = new THREE.DataTexture(pixels, 512, 512);
+  const texture = new THREE.DataTexture(pixels, fieldSize, fieldSize);
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;

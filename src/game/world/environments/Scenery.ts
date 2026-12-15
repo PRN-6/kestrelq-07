@@ -8,10 +8,24 @@ import { disposeObject3D } from '@/utils/dispose';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import { Weather } from '@/game/rendering/Weather';
 import type { RainCover } from './Rain';
+import { CITY_FACADE } from './CityFacade';
+import type { WorldView } from '@/game/rendering/WorldView';
 
 export type Point = [number, number, number];
 type BatchKind =
-  'masonry' | 'steel' | 'beam' | 'bark' | 'scree' | 'roof' | 'drum' | 'sack' | 'lamp';
+  | 'dish'
+  | 'dome'
+  | 'cooler'
+  | 'facade'
+  | 'masonry'
+  | 'steel'
+  | 'beam'
+  | 'bark'
+  | 'scree'
+  | 'roof'
+  | 'drum'
+  | 'sack'
+  | 'lamp';
 /** A large lit room. Its two lamps shine only while the player is inside. */
 export interface Hall {
   readonly x0: number;
@@ -42,10 +56,11 @@ export function weathered(
   field: THREE.DataTexture,
   metalness: number,
   roughness: number,
-  surfaceKind: 'stone' | 'metal' | 'wood' | 'cloth',
+  surfaceKind: 'stone' | 'metal' | 'wood' | 'cloth' | 'facade',
   weather: Weather,
   boxy = false,
 ) {
+  const stone = surfaceKind === 'stone' || surfaceKind === 'facade';
   const mat = new THREE.MeshStandardMaterial({ metalness, roughness });
   if (boxy) mat.defines = { ...mat.defines, BOXY: '' };
   mat.customProgramCacheKey = () => `weathered-${surfaceKind}-${boxy}`;
@@ -123,7 +138,7 @@ export function weathered(
         // Distance to the two nearest edges of this face, in metres.
         vec3 toEdge=vHalf-abs(vBox)+abs(vFace)*99.;
         float slim=min(vHalf.x,min(vHalf.y,vHalf.z));
-        float w=min(${surfaceKind === 'stone' ? '.075' : '.028'},slim*.45);
+        float w=min(${stone ? '.075' : '.028'},slim*.45);
         vec3 px=fwidth(vBox)+1e-4;
         vec3 reach=max(vec3(w),px*1.1);
         vec3 round=(1.-smoothstep(vec3(0.),reach,toEdge))*clamp(w/px*1.3,0.,1.);
@@ -137,7 +152,7 @@ export function weathered(
       diffuseColor.rgb*=1.-.34*runs;
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.095,.055,.034),.34*smoothstep(.68,.84,stains.g*.4+chips.r*.6));
       ${
-        surfaceKind === 'stone'
+        stone
           ? /* glsl */ `
         // Poured concrete: lift seams, tie holes, hairline cracks and exposed aggregate.
         float seam=1.-smoothstep(.0,.03,abs(fract(vWeather.y*.82)-.5));
@@ -178,6 +193,7 @@ export function weathered(
       diffuseColor.rgb*=1.-.45*smoothstep(.5,-.15,vAbove);
       float film=uWet*(.46+.38*runs+.16*streak);
       diffuseColor.rgb*=1.-.38*film;
+      ${surfaceKind === 'facade' ? CITY_FACADE : ''}
     `,
         )
         .replace(
@@ -185,6 +201,7 @@ export function weathered(
           /* glsl */ `
       float rNoise=texture2D(field,p*.29).g;
       float roughnessFactor=clamp(roughness+(rNoise-.5)*.28+bare*.2-runs*.08-film*.48,.16,.99);
+      ${surfaceKind === 'facade' ? 'roughnessFactor=mix(roughnessFactor,.19,pane);' : ''}
     `,
         )
         .replace(
@@ -259,14 +276,32 @@ export class Scenery {
     const plate = weathered(this.field, 0.52, 0.62, 'metal', weather, true);
     const metal = weathered(this.field, 0.52, 0.62, 'metal', weather);
     const wood = weathered(this.field, 0.02, 0.93, 'wood', weather);
+    const curved = weathered(this.field, 0.31, 0.72, 'metal', weather);
+    curved.side = THREE.DoubleSide;
+    // Open shells use a unit diameter and rise from their local base.
+    const shell = (profile: (t: number) => THREE.Vector2) =>
+      new THREE.LatheGeometry(
+        Array.from({ length: 17 }, (_, i) => profile(i / 16)),
+        40,
+      );
     const batch = (
       geometry: THREE.BufferGeometry,
       material: THREE.Material,
       shadow = true,
     ): Batch => ({ geometry, material, shadow, transforms: [], colors: [] });
     this.batches = {
+      dish: batch(
+        shell((t) => new THREE.Vector2(t / 2, t * t)),
+        curved,
+      ),
+      dome: batch(new THREE.SphereGeometry(0.5, 36, 15, 0, Math.PI * 2, 0, Math.PI / 2), metal),
+      cooler: batch(
+        shell((t) => new THREE.Vector2(0.3 + 0.4 * (t - 0.7) ** 2, t)),
+        curved,
+      ),
       lamp: batch(new THREE.BoxGeometry(), this.bulbs, false),
       masonry: batch(box, stone),
+      facade: batch(box.clone(), weathered(this.field, 0.06, 0.92, 'facade', weather, true)),
       steel: batch(box.clone(), plate),
       beam: batch(new THREE.CylinderGeometry(0.5, 0.5, 1, 7), metal),
       bark: batch(new THREE.CylinderGeometry(0.32, 0.52, 1, 6), wood),
@@ -354,6 +389,34 @@ export class Scenery {
   ) {
     quaternion.setFromEuler(euler.set(tilt, yaw, roll, 'YXZ'));
     this.place(kind, [x, y, z], [w, h, d], color, quaternion);
+  }
+
+  /** Curved landmarks use the actual surface for footing, camera rays and grappling. */
+  shell(
+    kind: 'dish' | 'dome' | 'cooler',
+    p: Point,
+    dims: Point,
+    color: string,
+    rotation = new THREE.Quaternion(),
+  ) {
+    this.place(kind, p, dims, color, rotation);
+    const geometry = this.batches[kind].geometry;
+    const vertices = new Float32Array(geometry.getAttribute('position').array);
+    for (let i = 0; i < vertices.length; i++) vertices[i] = vertices[i]! * dims[i % 3]!;
+    const surface = RAPIER.ColliderDesc.trimesh(vertices, new Uint32Array(geometry.index!.array))
+      .setTranslation(...p)
+      .setRotation(rotation)
+      .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
+    this.physics.world.createCollider(surface, this.body);
+  }
+
+  solidDrum(x: number, y: number, z: number, radius: number, height: number) {
+    const cylinder = RAPIER.ColliderDesc.cylinder(height / 2, radius)
+      .setTranslation(x, y, z)
+      .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
+    this.physics.world.createCollider(cylinder, this.body);
+    this.cover?.add(x, y + height / 2, z, radius * 2, radius * 2, 0);
+    this.reserve(x, z, radius, radius);
   }
 
   solid(
@@ -466,18 +529,38 @@ export class Scenery {
     }
   }
 
-  finish() {
+  finish(view?: WorldView) {
+    // Tree stands and their LOD children stay put. Leave the lights,
+    // animated rotors and camera-following grass under their own control.
+    for (const root of this.group.children) {
+      if (root instanceof THREE.LOD || (root instanceof THREE.Mesh && root.frustumCulled))
+        view?.addFixed(root);
+    }
     for (const [kind, batch] of Object.entries(this.batches)) {
       // Each sector has its own bounds and per-instance dirt line. Share the
       // material, so distant settlements can be culled without extra shaders.
       const sectors = new Map<string, number[]>();
+      const diameters = new Float32Array(batch.transforms.length);
       batch.transforms.forEach(({ elements }, index) => {
-        const key = Math.round(elements[12] / 288) + ',' + Math.round(elements[14] / 288);
+        // The diagonal of the transformed unit box bounds each piece.
+        diameters[index] = Math.hypot(
+          elements[0],
+          elements[1],
+          elements[2],
+          elements[4],
+          elements[5],
+          elements[6],
+          elements[8],
+          elements[9],
+          elements[10],
+        );
+        const key = Math.round(elements[12] / 144) + ',' + Math.round(elements[14] / 144);
         const sector = sectors.get(key);
         if (sector) sector.push(index);
         else sectors.set(key, [index]);
       });
       for (const indices of sectors.values()) {
+        indices.sort((a, b) => diameters[b]! - diameters[a]!);
         const geometry = batch.geometry.clone();
         const instances = new THREE.InstancedMesh(geometry, batch.material, indices.length);
         const footing = new Float32Array(indices.length);
@@ -496,6 +579,10 @@ export class Scenery {
         instances.receiveShadow = true;
         instances.computeBoundingSphere();
         this.group.add(instances);
+        view?.addFixed(
+          instances,
+          Float32Array.from(indices, (i) => diameters[i]!),
+        );
       }
       batch.geometry.dispose();
       batch.transforms.length = 0;

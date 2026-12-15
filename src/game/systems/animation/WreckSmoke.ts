@@ -25,21 +25,32 @@ const VERTEX = /* glsl */ `
     float travel = (1.0 - exp(-age * 0.2)) / 0.2;
     vec3 centre = aBirth.xyz + aMotion.xyz * travel + uWind * age * age * 0.032;
     centre += aKick.xyz * (1.0 - exp(-age * 5.2));
-    vTone = aKick.w;
+    bool plume = aKick.w < 0.0;
+    vTone = plume ? -aKick.w - 1.0 : aKick.w;
     centre.x += sin(age * 0.9 + aLook.y * 3.0) * 0.13 * age * 0.4;
     vec4 mvPosition = viewMatrix * vec4(centre, 1.0);
     float size = aLook.x * (0.36 + 1.25 * sqrt(life) + life * 1.7);
     float angle = aLook.y + age * (fract(aLook.y * 1.7) - 0.5) * 0.5;
     mat2 turn = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
     vAge = age;
-    // Flames stand upright and narrow; smoke tumbles.
+    // The sign of heat marks expanding fireballs. Flames stand upright.
     bool flame = aLook.z > 0.9;
+    bool fireball = aLook.z < 0.0;
     vSt = flame ? position.xy * 2.0 : turn * (position.xy * 2.0);
     vInfo = vec4(life, aLook.y * 7.13, aLook.z, aLook.w);
     if (flame) size = aLook.x * (0.75 + 0.5 * life);
-    mvPosition.xy += position.xy * 2.0 * size * (flame ? vec2(0.72, 1.35) : vec2(1.0));
+    if (fireball) size = aLook.x * (0.24 + 0.87 * (1.0 - exp(-life * 7.0)) + 0.3 * life);
+    vec2 offset = position.xy * 2.0 * size * (flame ? vec2(0.72, 1.35) : vec2(1.0));
+    if (plume) {
+      // Stretch along the projected throw. Wind breaks up the streak as it slows.
+      vec2 path = (mat3(viewMatrix) * aKick.xyz).xy;
+      vec2 axis = path / max(0.001, length(path));
+      float elongation = (1.0 - exp(-age * 7.0)) * (1.0 - smoothstep(0.12, 0.72, life));
+      offset += path * dot(axis, position.xy) * elongation * 0.46;
+    }
+    mvPosition.xy += offset;
     // World height of this corner over the fire, for a soft meeting with the ground.
-    vAbove = centre.y + (position.y * 2.0 * size) * viewMatrix[1][1] - aBirth.y;
+    vAbove = centre.y + offset.y * viewMatrix[1][1] - aBirth.y;
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
   }
@@ -60,6 +71,30 @@ const FRAGMENT = /* glsl */ `
     float r = length(vSt);
     if (r > 1.0) discard;
     float life = vInfo.x;
+    if (vInfo.z < 0.0) {
+      // Advect fine detail around slower billows. The hotter pockets stay
+      // luminous after the outer skin has cooled into dark, curling soot.
+      vec2 q = vSt * 0.19 + vec2(vInfo.y, -vInfo.y - life * 0.14);
+      vec2 warp = texture2D(uField, q).rg - 0.5;
+      vec2 cell = q + warp * vec2(0.16, 0.008);
+      float coarse = texture2D(uField, cell * 2.4 + life * 0.05).r;
+      float grain = texture2D(uField, cell * 1.43 - life * 0.025).g;
+      float turbulence = warp.x * 0.62 + (coarse - 0.5) * 0.87 + (grain - 0.5) * 0.28;
+      float body = 1.0 - r + turbulence;
+      float alpha = smoothstep(0.02, 0.34, body) * (1.0 - smoothstep(0.76, 1.0, r));
+      alpha *= vInfo.w * smoothstep(0.0, 0.048, life) * (1.0 - smoothstep(0.53, 1.0, life));
+      alpha *= smoothstep(-0.16, 0.48, vAbove + turbulence * 0.42);
+      if (alpha < 0.004) discard;
+      float heat = saturate(-vInfo.z + 0.38 * body + turbulence * 1.1 - life * 1.43 - r * 0.27);
+      vec3 soot = mix(vec3(0.023, 0.016, 0.013), vec3(0.12, 0.083, 0.06), coarse);
+      vec3 fire = vec3(3.7, 1.28, 0.27) * vec3(heat * heat, pow(heat, 4.5), pow(heat, 8.0));
+      gl_FragColor = vec4(soot + fire, alpha);
+      #include <fog_fragment>
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      gl_FragColor.rgb *= alpha;
+      return;
+    }
     vec2 uv = vSt * 0.21 + vec2(vInfo.y, vInfo.y * 0.37 - life * 0.18);
     float big = texture2D(uField, uv).r;
     float small = texture2D(uField, uv * 3.1 + 0.3).r;
@@ -123,6 +158,10 @@ interface Puff {
   readonly size: number;
   /** Above 0.9 the puff is drawn as a flame, below it is glowing smoke. */
   readonly heat: number;
+  /** Expanding, cooling gas in the same draw as the smoke left behind. */
+  readonly fireball?: boolean;
+  /** Stretch a debris trail in the direction of the kick. */
+  readonly plume?: boolean;
   readonly opacity: number;
   /** Metres the blast throws this puff before drag stops it. */
   readonly kick?: THREE.Vector3Like;
@@ -222,19 +261,21 @@ export class WreckSmoke {
       this.clock + (puff.delay ?? 0),
     );
     const { x = 0, y = 0, z = 0 } = puff.kick ?? {};
-    this.kick.setXYZW(i, x, y, z, puff.tone ?? 0);
+    const tone = puff.tone ?? 0;
+    this.kick.setXYZW(i, x, y, z, puff.plume ? -1 - tone : tone);
+    const life = puff.life * (0.8 + this.rand() * 0.4);
     this.motion.setXYZW(
       i,
       Math.cos(a) * puff.spread * 0.35,
       puff.rise * (0.8 + this.rand() * 0.45),
       Math.sin(a) * puff.spread * 0.35,
-      puff.life * (0.8 + this.rand() * 0.4),
+      life,
     );
     this.look.setXYZW(
       i,
       puff.size * (0.75 + this.rand() * 0.5),
       this.rand() * Math.PI * 2,
-      puff.heat,
+      puff.fireball ? -puff.heat : puff.heat,
       puff.opacity,
     );
     for (const data of [this.birth, this.motion, this.look, this.kick]) {
@@ -242,7 +283,7 @@ export class WreckSmoke {
       data.needsUpdate = true;
     }
     this.mesh.geometry.instanceCount = Math.max(i + 1, this.mesh.geometry.instanceCount);
-    this.until = Math.max(this.until, this.clock + (puff.delay ?? 0) + puff.life);
+    this.until = Math.max(this.until, this.clock + (puff.delay ?? 0) + life);
     this.mesh.visible = true;
   }
 

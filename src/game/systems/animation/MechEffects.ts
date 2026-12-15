@@ -482,6 +482,8 @@ export class MechEffects {
         kick: { x: Math.cos(a) * size, y: 0.3 + this.rand() * size, z: Math.sin(a) * size },
       });
     }
+    // A compact flare keeps repeated hits readable from inside the cockpit.
+    this.fireball(p, UP, size * 0.22);
     if (weight > 0.3) this.scorch.burn(p, 1 + weight);
   }
 
@@ -492,38 +494,86 @@ export class MechEffects {
   impact(p: THREE.Vector3, normal: THREE.Vector3, size = 1, hit?: HitSurface) {
     const surface = hit ?? 'earth';
     const at = this.tip.copy(p).addScaledVector(normal, 0.86 * size);
-    this.light(this.fire, at, 320 * size);
+    this.light(this.fire, at, 410 * size * size);
     this.shine.emit(p, 0, 0.3, 0, 0.21, 9 * size, 9 * size, 0xffbd61, 1);
     this.shine.emit(p, 0, 0.3, 0, 0.12, 5 * size, 5 * size, 0xfff3cf, 1);
     this.shine.emit(p, 0, 0.29, 0, 0.18, 17 * size, 0.5, 0xffdec0, 1);
-    // The fireball boils for a moment before it turns to smoke.
-    for (let i = 0; i < 18; i++) {
-      const a = i * 2.4,
-        d = (0.5 + 2 * this.rand()) * size,
-        h = (0.4 + this.rand() * 3) * size;
-      this.shine.emit(
-        p,
-        Math.sin(a) * d + normal.x * size,
-        h,
-        Math.cos(a) * d + normal.z * size,
-        0.28 + this.rand() * 0.34,
-        3 * size,
-        2.5 * size,
-        i % 2 ? 0xff4206 : 0xff9014,
-        0.74,
-        a,
-        2.13,
-        this.rand() * 0.07,
-      );
-    }
-    this.shower(p, normal, Math.round(16 * size), 17 * size, 0.75);
+    this.shine.emit(at, 0, 0.6 * size, 0, 0.48, 11 * size, 9 * size, 0xff6419, 0.27);
+    this.shower(p, normal, Math.round((surface === 'steel' ? 42 : 24) * size), 19 * size, 1.05);
     const earth = surface === 'earth';
     this.chips(p, normal, surface, Math.round((earth ? 34 : 24) * size), 12 * size, 0.1 * size);
     if (earth) this.fountain(p, Math.round(22 * size), size);
     this.shocks.dome(p, 14 * size, 0.34 + size * 0.06, 0.62, 0.8);
     this.smokeColumn(p, normal, size, surface);
+    this.plumes(p, normal, size, surface);
+    this.fireball(p, normal, size);
     if (hit === 'earth' && this.onCrater) this.onCrater(p, size);
     else if (earth) this.scorch.burn(p, 2.5 * size);
+  }
+
+  /** A rising crown with a low, hotter centre and smaller delayed eruptions. */
+  private fireball(p: Point, normal: THREE.Vector3, size: number) {
+    const count = size < 0.5 ? 2 : size > 1.4 ? 12 : 9;
+    const phase = this.rand() * tau;
+    for (let i = 0; i < count; i++) {
+      const core = i === count - 1;
+      const angle = phase + i * 2.4;
+      const reach = core ? 0 : (0.85 + this.rand() * 1.95) * size;
+      const height = core ? 0.76 : 0.25 + (i % 3) * 1.15 + this.rand() * 0.95;
+      this.haze.emit({
+        x: p.x,
+        y: p.y + 0.22 * size,
+        z: p.z,
+        rise: size * (1.15 + this.rand() * 1.6),
+        spread: 0.22 * size,
+        life: (core ? 0.75 : 0.67 + this.rand() * 0.49) * Math.sqrt(size),
+        size: (core ? 2.65 : 1.31 + this.rand() * 1.18) * size,
+        fireball: true,
+        heat: core ? 1.13 : 0.77 + this.rand() * 0.27,
+        opacity: 0.97,
+        delay: core ? 0 : this.rand() * 0.12 + (i % 3 === 2 ? 0.08 * size : 0),
+        kick: {
+          x: Math.cos(angle) * reach + normal.x * 1.7 * size,
+          y: (height + normal.y * 0.35) * size,
+          z: Math.sin(angle) * reach + normal.z * 1.7 * size,
+        },
+      });
+    }
+  }
+
+  /** Narrow trails fan out along the surface normal, then break up in the wind. */
+  private plumes(p: Point, normal: THREE.Vector3, size: number, surface: HitSurface) {
+    const count = surface === 'steel' ? 3 : size > 1.4 ? 7 : 5;
+    this.frame(normal);
+    const phase = this.rand() * tau;
+    for (let i = 0; i < count; i++) {
+      const a = phase + ((i + this.rand() * 0.58) * tau) / count;
+      const reach = (3.6 + this.rand() * 4.2) * size;
+      const rise = (3.1 + this.rand() * 5.2) * size;
+      this.way
+        .copy(normal)
+        .multiplyScalar(rise)
+        .addScaledVector(this.side, Math.cos(a) * reach)
+        .addScaledVector(this.lift, Math.sin(a) * reach);
+      this.way.y = Math.max(0.4, this.way.y);
+      for (let j = 0; j < 4; j++) {
+        const along = 0.37 + 0.2 * j;
+        this.haze.emit({
+          x: p.x,
+          y: p.y + 0.24,
+          z: p.z,
+          rise: 0.19 + this.rand() * 0.54,
+          spread: 0.13 * size,
+          life: 1.1 + this.rand() * 0.76,
+          size: (1.18 - j * 0.2) * size,
+          plume: true,
+          heat: 0.07 * (3 - j),
+          opacity: 0.94,
+          tone: surface === 'concrete' ? 0.62 : 0.06,
+          kick: { x: this.way.x * along, y: this.way.y * along, z: this.way.z * along },
+        });
+      }
+    }
   }
 
   /** Soil driven straight up out of the crater, falling back over seconds. */
@@ -556,7 +606,7 @@ export class MechEffects {
       this.haze.emit({
         ...{ x: p.x, y: p.y + 0.2, z: p.z, rise: 0.7 + this.rand() * 0.8, spread: 0.3 * size },
         ...{ life: 2.6 + this.rand() * 2.8, size: (0.85 + this.rand() * 0.5) * size },
-        ...{ heat: i < 6 ? 0.88 : 0.35, opacity: 0.74, tone: concrete ? 0.75 : 0.16 },
+        ...{ heat: i < 6 ? 0.56 : 0.16, opacity: 0.78, tone: concrete ? 0.75 : 0.12 },
         kick: {
           x: Math.cos(a) * out + normal.x * 1.6 * size,
           y: (0.8 + (i / 12) * 4.4) * size,
@@ -570,8 +620,8 @@ export class MechEffects {
         out = (3.4 + this.rand() * 2.6) * size;
       this.haze.emit({
         ...{ x: p.x, y: p.y + 0.25, z: p.z, rise: 0.24, spread: 0.4 },
-        ...{ life: 1.7 + this.rand() * 1.4, size: 0.85 * size, heat: 0 },
-        ...{ opacity: 0.34, tone: concrete ? 0.95 : 0.66 },
+        ...{ life: 1.7 + this.rand() * 1.4, size: 1.22 * size, heat: 0 },
+        ...{ opacity: 0.48, tone: concrete ? 0.95 : 0.66 },
         kick: { x: Math.cos(a) * out, y: 0.25, z: Math.sin(a) * out },
       });
     }
@@ -586,6 +636,7 @@ export class MechEffects {
     size: number,
   ) {
     const colors = THROWN[surface];
+    const floor = Math.min(p.y, this.groundAt(p.x, p.z));
     for (let i = 0; i < count; i++) {
       const pace = speed * (0.35 + this.rand() * 0.75);
       this.clods.toss({
@@ -597,7 +648,7 @@ export class MechEffects {
         },
         life: 2.4,
         size: size * (0.4 + this.rand() ** 2 * 1.5),
-        floor: Math.min(p.y, this.groundAt(p.x, p.z)),
+        floor,
         seed: this.rand(),
         color: colors[i % colors.length]!,
       });
@@ -615,8 +666,8 @@ export class MechEffects {
           z: (normal.z * 0.7 + this.spread(0.9)) * pace,
         },
         life: life * (0.5 + this.rand() * 0.8),
-        size: 0.028,
-        streak: 0.03,
+        size: life >= 1 ? 0.026 + this.rand() * 0.035 : 0.028,
+        streak: life >= 1 ? 0.015 + this.rand() * 0.033 : 0.03,
         floor: -1000,
         seed: this.rand(),
         color: i % 3 ? SPARK : EMBER,
@@ -659,7 +710,7 @@ export class MechEffects {
     this.sparks.advance(dt);
     this.shocks.advance(dt);
     this.flash.intensity *= Math.exp(-25 * dt);
-    this.fire.intensity *= Math.exp(-9 * dt);
+    this.fire.intensity *= Math.exp(-6.8 * dt);
   }
 
   reset() {

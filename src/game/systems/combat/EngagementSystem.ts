@@ -175,6 +175,7 @@ export class EngagementSystem {
     for (const { unit, pilot, push, amount } of this.bursts.values()) {
       if (!this.units[unit]!.active) continue;
       const info = this.damage(unit, amount, push, pilot ?? 0, true);
+      if (!info.destroyed) this.units[unit]!.tryDodge(push);
       if (pilot === undefined) this.hooks.onHit?.({ ...info, rapid: true });
       destroyed ||= info.destroyed;
     }
@@ -254,17 +255,31 @@ export class EngagementSystem {
     this.hooks.onStatus?.(this.status);
   }
 
-  /** The machine under the crosshair, if nothing solid is in the way. */
-  findTarget(camera: THREE.Camera, maxDistance = 220): CombatTargetInfo | null {
-    const from = camera.getWorldPosition(new THREE.Vector3());
-    const dir = camera.getWorldDirection(new THREE.Vector3());
+  /** Only the exposed machine in the shot's path gets to react, before impact. */
+  reactToShot(origin: THREE.Vector3, direction: THREE.Vector3): void {
+    const unit = this.targetAlong(origin, direction, 125);
+    if (unit?.awarenessState === 'tracking' || unit?.awarenessState === 'charging') {
+      unit.tryDodge(direction);
+    }
+  }
+
+  private targetAlong(from: THREE.Vector3, dir: THREE.Vector3, maxDistance: number) {
     const hit = this.physicsWorld.castRay(from, dir, maxDistance, {
       solid: true,
       filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
     });
     const handle = hit?.collider.parent()?.handle;
     if (!hit || handle === undefined) return null;
-    const unit = this.units.find((u) => !u.isDestroyed && u.ownsBody(handle));
+    return this.units.find((u) => u.active && u.ownsBody(handle));
+  }
+
+  /** The machine under the crosshair, if nothing solid is in the way. */
+  findTarget(camera: THREE.Camera, maxDistance = 220): CombatTargetInfo | null {
+    const unit = this.targetAlong(
+      camera.getWorldPosition(new THREE.Vector3()),
+      camera.getWorldDirection(new THREE.Vector3()),
+      maxDistance,
+    );
     return unit
       ? {
           unitId: unit.id,

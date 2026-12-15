@@ -161,6 +161,15 @@ export class MechMovementAudio {
     if (!this.disposed) this.trigger('overheat', 1, 1);
   }
 
+  /** The grapple pods: the gas charge, the hook biting, the winch taking up, the pull ending. */
+  playGrapple(event: 'fire' | 'latch' | 'reel' | 'arrive'): void {
+    if (this.disposed) return;
+    if (event === 'fire') this.trigger('jumpWindup', 0.6, 1.55);
+    else if (event === 'latch') this.trigger('hardStep', 0.5, 1.4);
+    else if (event === 'reel') this.trigger('servo', 1, 0.62);
+    else this.trigger('landLight', 0.75, 0.92);
+  }
+
   setMinigun({ spin, firing }: MinigunSoundState): void {
     if (this.disposed) return;
     if (spin > 0 && spin > this.lastSpin && this.lastSpin < 0.05) {

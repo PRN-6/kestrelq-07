@@ -17,7 +17,7 @@ import {
 import { aimTurretAtWorldPoint } from '@/game/systems/combat/WeaponMountStub';
 import { MinigunDrive, spreadFor } from '@/game/systems/combat/Minigun';
 import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
-import { GrappleSystem } from '@/game/systems/movement/GrappleSystem';
+import { CLING_GAP, GrappleSystem } from '@/game/systems/movement/GrappleSystem';
 import {
   ProxyMovementSystem,
   type ProxyMovementResult,
@@ -32,6 +32,8 @@ const SWAP_SECONDS = 0.3;
 const FACE_SECONDS = 0.9;
 /** Barrels further off target than this keep spinning but hold their fire. */
 const FIRING_ERROR = 0.22;
+const UP = new THREE.Vector3(0, 1, 0);
+const NO_TURN = new THREE.Quaternion();
 
 export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   readonly id = 'player-mech';
@@ -83,6 +85,23 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   private faceTimer = 0;
   private minigunError = 0;
   private gunShake = 0;
+  /** Seconds since a grapple pod fired, and which side it was on. */
+  private hookKickAge = 1;
+  private hookKickSide = 0;
+  private wasReeling = false;
+  /** 0 standing upright, 1 lying flat on a wall with the feet on it. */
+  private clingBlend = 0;
+  private readonly wallNormal = new THREE.Vector3(0, 0, 1);
+  private readonly wallBasis = new THREE.Matrix4();
+  private readonly wallQuat = new THREE.Quaternion();
+  private readonly yawQuat = new THREE.Quaternion();
+  private readonly tiltQuat = new THREE.Quaternion();
+  private readonly tiltOffset = new THREE.Vector3();
+  private readonly wallUp = new THREE.Vector3();
+  private readonly wallAcross = new THREE.Vector3();
+  /** The model's root and its turn in the world, as the leg solver sees them. */
+  private readonly footRoot = new THREE.Vector3();
+  private readonly footFrame = new THREE.Quaternion();
   private latestMovement: ProxyMovementResult = {
     grounded: true,
     boosting: false,
@@ -282,6 +301,10 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     this.downed = false;
     this.minigun.reset();
     this.swapTimer = this.faceTimer = this.gunShake = 0;
+    this.hookKickAge = 1;
+    this.hookKickSide = 0;
+    this.wasReeling = false;
+    this.clingBlend = 0;
     const spawn = { ...ENGINE_CONFIG.playerProxy.spawnPosition };
     if (at) Object.assign(spawn, at);
     else if (seat > 0) {
@@ -358,8 +381,21 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     if (left || right) {
       const eye = this.cameraController.getUnshakenPosition(this.aimRayOrigin);
       const aim = this.cameraController.getAimDirection(this.aimDir);
-      if (left) this.grapples.left.toggle(this.rig.chassis, eye, aim);
-      if (right) this.grapples.right.toggle(this.rig.chassis, eye, aim);
+      for (const [pressed, cable, side] of [
+        [left, this.grapples.left, -1],
+        [right, this.grapples.right, 1],
+      ] as const) {
+        if (!pressed) continue;
+        const wasOut = cable.state !== 'ready' && cable.state !== 'miss';
+        cable.toggle(this.rig.chassis, eye, aim);
+        if (wasOut) continue;
+        // The charge kicks the pod back and rocks the hull on its legs.
+        this.hookKickAge = 0;
+        this.hookKickSide = side;
+        this.cameraController.addShake(0.035);
+        this.artillerySystem?.effects.ventSteam(cable.mount);
+        this.movementAudio?.playGrapple('fire');
+      }
     }
 
     if (this.input.consumeFixedPress('swapWeapon'))
@@ -415,6 +451,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       );
       this.cameraController.addShake(result.landingImpactIntensity * 0.16);
     }
+    this.grappleCues(result);
 
     if (result.desiredHeadingRad !== null) {
       this.chassisYaw = dampAngleRadians(
@@ -433,10 +470,38 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
 
     const walkFovBoost =
       clamp(result.planarSpeed / ENGINE_CONFIG.playerProxy.baseMoveSpeedMps, 0, 1) * 1.8;
-    const moveFov = result.boosting ? 7.2 : !result.grounded ? 3.2 : walkFovBoost;
+    // Reeled across a gap, the view stretches with the speed.
+    const reelFov =
+      result.cable?.mode === 'reel'
+        ? clamp(Math.hypot(result.planarSpeed, result.verticalSpeedMps) / 34, 0, 1) * 9
+        : 0;
+    const moveFov = Math.max(
+      reelFov,
+      result.boosting ? 7.2 : !result.grounded ? 3.2 : walkFovBoost,
+    );
     const adsFov = aiming ? ENGINE_CONFIG.camera.adsFovOffsetDeg : 0;
     const dynamicFov = moveFov * (aiming ? 0.35 : 1) + adsFov + this.cameraRecoilFovOffset;
     this.cameraController.setDynamicFovOffset(dynamicFov);
+  }
+
+  /** Sparks where a hook bites, a jolt when a winch takes the weight and when the pull ends. */
+  private grappleCues(result: ProxyMovementResult): void {
+    for (const cable of [this.grapples.left, this.grapples.right]) {
+      if (!cable.latchedThisStep) continue;
+      this.artillerySystem?.effects.bulletHit(cable.anchor, cable.normal, cable.surface);
+      this.cameraController.addShake(0.02);
+      this.movementAudio?.playGrapple('latch');
+    }
+    const reeling = result.cable?.mode === 'reel' || result.cable?.mode === 'tow';
+    if (reeling && !this.wasReeling) {
+      this.cameraController.addShake(0.06);
+      this.movementAudio?.playGrapple('reel');
+    }
+    this.wasReeling = reeling;
+    if (result.cable?.arrived) {
+      this.cameraController.addShake(result.cable.mantled ? 0.05 : 0.1);
+      this.movementAudio?.playGrapple('arrive');
+    }
   }
 
   private stepMinigun(dt: number, trigger: boolean): void {
@@ -540,6 +605,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       wrapAngleRadians(this.latestMovement.gaitPhaseRad - this.previousGaitPhase) *
         interpolationAlpha;
     this.object3D.rotation.y = yaw;
+    this.tiltOntoWall(yaw, dt);
     this.object3D.updateMatrixWorld(true);
 
     const distance = this.cameraController.camera.position.distanceTo(this.object3D.position);
@@ -558,6 +624,10 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     const sink = t === 1 ? 0 : 0.145 * Math.exp(-9 * t) * (1 + Math.sin(21 * t));
     this.barrelRecoilMeters = 0.18 * (1 - THREE.MathUtils.smoothstep(t, 0.032, 0.345));
     this.cameraRecoilFovOffset = damp(this.cameraRecoilFovOffset, 0, 10.0, dt);
+    // A grapple shot is a small, quick rock of the hull toward the firing pod.
+    this.hookKickAge = Math.min(1, this.hookKickAge + dt);
+    const k = this.hookKickAge;
+    const hookRock = k === 1 ? 0 : Math.exp(-11 * k) * Math.sin(Math.min(1, k / 0.04) * 1.57 + 18 * k);
 
     this.movementAudio?.update(dt, this.latestMovement);
     this.movementAudio?.setMinigun({
@@ -569,7 +639,8 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     // Drive analytical world-space foot IK, dual-mode walk/run gait, jump poses, and recoil rock.
     this.locomotionSystem.update(rig, {
       dt,
-      rootPosition: this.object3D.position,
+      rootPosition: this.footRoot,
+      frame: this.footFrame,
       chassisYawRad: yaw,
       velocityX: this.downed ? 0 : this.latestMovement.velocityX,
       velocityZ: this.downed ? 0 : this.latestMovement.velocityZ,
@@ -589,12 +660,60 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       verticalSpeedMps: this.downed ? 0 : this.latestMovement.verticalSpeedMps,
       groundClearanceMeters: this.downed ? 0 : this.latestMovement.groundClearanceMeters,
       gaitPhaseRad: phase,
-      recoilPitchDeg: this.recoilPitchDeg * rock + this.gunShake * (0.35 + Math.random() * 0.3),
-      recoilRollDeg: this.recoilRollDeg * rock + this.gunShake * (Math.random() - 0.5) * 0.4,
+      recoilPitchDeg:
+        this.recoilPitchDeg * rock +
+        this.gunShake * (0.35 + Math.random() * 0.3) +
+        1.4 * hookRock,
+      recoilRollDeg:
+        this.recoilRollDeg * rock +
+        this.gunShake * (Math.random() - 0.5) * 0.4 -
+        1.2 * this.hookKickSide * hookRock,
       recoilDropMeters: sink,
+      cable: this.downed ? undefined : this.latestMovement.cable,
     });
-    this.grapples.left.render(this.rig.chassis);
-    this.grapples.right.render(this.rig.chassis);
+    this.grapples.render(this.models.rig, dt);
+  }
+
+  /**
+   * Clinging to a wall, the whole machine turns over flat against it, belly
+   * to the wall and nose up it, so the legs stand on the wall as on ground.
+   * Each hull model's root carries the turn; the group keeps its plain yaw.
+   */
+  private tiltOntoWall(yaw: number, dt: number): void {
+    const cable = this.downed ? undefined : this.latestMovement.cable;
+    const clinging = cable?.mode === 'cling';
+    if (clinging) this.wallNormal.set(-cable.pullX, -cable.pullY, -cable.pullZ).normalize();
+    this.clingBlend = damp(this.clingBlend, clinging ? 1 : 0, clinging ? 9 : 7, dt);
+    const blend = THREE.MathUtils.smoothstep(this.clingBlend, 0, 1);
+    this.yawQuat.setFromAxisAngle(UP, yaw);
+    if (blend < 1e-3) {
+      this.tiltQuat.identity();
+      this.tiltOffset.set(0, 0, 0);
+    } else {
+      // Wall frame: up is the wall's normal, forward (-Z) is up the wall.
+      const n = this.wallNormal;
+      this.wallUp.copy(UP).addScaledVector(n, -n.y).normalize();
+      this.wallAcross.crossVectors(this.wallUp, n).normalize();
+      this.wallBasis.makeBasis(this.wallAcross, n, this.tiltOffset.copy(this.wallUp).negate());
+      // The turn from the plain yaw onto the wall, partly made while blending.
+      this.wallQuat
+        .setFromRotationMatrix(this.wallBasis)
+        .premultiply(this.footFrame.copy(this.yawQuat).invert());
+      this.tiltQuat.slerpQuaternions(NO_TURN, this.wallQuat, blend);
+      // The root moves from under the hull to the wall's face behind it.
+      this.tiltOffset
+        .copy(this.interpolatedPos)
+        .addScaledVector(n, -CLING_GAP)
+        .sub(this.object3D.position)
+        .multiplyScalar(blend)
+        .applyQuaternion(this.footFrame.copy(this.yawQuat).invert());
+    }
+    for (const level of this.models.levels) {
+      level.root.position.copy(this.tiltOffset);
+      level.root.quaternion.copy(this.tiltQuat);
+    }
+    this.footFrame.copy(this.yawQuat).multiply(this.tiltQuat);
+    this.footRoot.copy(this.tiltOffset).applyQuaternion(this.yawQuat).add(this.object3D.position);
   }
 
   /**

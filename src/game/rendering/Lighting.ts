@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { installAtmosphere } from '@/game/rendering/atmosphereChunks';
+import { DISTANT_LAYER } from '@/game/rendering/detailLevels';
 import type { Weather } from './Weather';
 import type { ShaderRegistry } from '@/game/shaders/ShaderRegistry';
 import { fieldMap } from '@/game/world/terrain/Valley';
@@ -113,6 +114,10 @@ export class Lighting {
   private readonly headlight = new THREE.SpotLight('#fff0cb', 0, 52, 0.53, 0.8, 2);
   private fogFloor = 0;
   private readonly shadowCentre = new THREE.Vector3();
+  private readonly lastShadowCentre = new THREE.Vector3();
+  private readonly lastShadowKey = new THREE.Vector3();
+  private shadowElapsed = 0;
+  private shadowPeriod = 1 / 30;
   private readonly field = fieldMap();
   private readonly skyMaterial: THREE.ShaderMaterial;
   private readonly skyGeometry: THREE.SphereGeometry;
@@ -134,6 +139,10 @@ export class Lighting {
     // Primary angled sunlight casting crisp directional shadows without blowing out white armor.
     this.sunLight = new THREE.DirectionalLight('#ffd7a3', 3.15);
     this.sunLight.castShadow = true;
+    // Cache only the world sun. The hangar uses a different light and
+    // remains independent of the world's shadow cadence.
+    this.sunLight.shadow.autoUpdate = false;
+    this.sunLight.shadow.needsUpdate = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.radius = 2.2;
     this.sunLight.shadow.bias = -0.00035;
@@ -145,6 +154,7 @@ export class Lighting {
     this.sunLight.shadow.camera.right = shadowHalfExtent;
     this.sunLight.shadow.camera.top = shadowHalfExtent;
     this.sunLight.shadow.camera.bottom = -shadowHalfExtent;
+    this.sunLight.shadow.camera.layers.enable(DISTANT_LAYER);
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -258,9 +268,29 @@ export class Lighting {
     this.skyMesh.position.copy(cameraWorldPos);
   }
 
+  prepareShadows(dt: number): void {
+    if (!this.sunLight.castShadow) return;
+    const shadow = this.sunLight.shadow;
+    this.shadowElapsed += dt;
+    // Refresh immediately after a large move or change in light direction.
+    if (
+      !shadow.needsUpdate &&
+      this.shadowElapsed + 0.001 < this.shadowPeriod &&
+      this.lastShadowCentre.distanceToSquared(this.shadowCentre) < 64 &&
+      this.lastShadowKey.distanceToSquared(this.key) < 0.0001
+    )
+      return;
+    this.lastShadowCentre.copy(this.shadowCentre);
+    this.lastShadowKey.copy(this.key);
+    this.shadowElapsed = 0;
+    shadow.needsUpdate = true;
+  }
+
   applyQualityConfig(preset: QualityPresetConfig, shadowsOverride?: boolean): void {
     const enableShadows = shadowsOverride ?? preset.shadowsEnabled;
     this.sunLight.castShadow = enableShadows;
+    this.shadowPeriod = preset.shadowMapSize >= 2048 ? 1 / 30 : 1 / 20;
+    this.sunLight.shadow.needsUpdate = true;
 
     if (
       this.sunLight.shadow.mapSize.width !== preset.shadowMapSize ||

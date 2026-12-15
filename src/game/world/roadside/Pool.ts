@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
+import { DISTANT_LAYER, GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import type { Weather } from '@/game/rendering/Weather';
 import { RIPPLES_GLSL } from '../terrain/Ripples';
@@ -99,9 +99,6 @@ export interface PoolOptions {
   readonly name?: string;
 }
 
-/** Mirrors take turns, so one frame never pays for two of them. */
-let mirrors = 0;
-
 export class Pool {
   readonly mesh: Reflector;
   private readonly age: THREE.IUniform<number>;
@@ -110,9 +107,6 @@ export class Pool {
   private readonly sinYaw: number;
   private readonly poolScale: number;
   private next = 0;
-  private readonly turn = mirrors++ % 2;
-  private frame = 0;
-  private drawnAt = -Infinity;
 
   constructor(y: number, options: PoolOptions = {}) {
     const { x = -1.74, z = -0.18, scale = 1, yaw = 0, name = 'Alder Bend • wheel rut' } = options;
@@ -146,19 +140,15 @@ export class Pool {
     const draw = this.mesh.onBeforeRender.bind(this.mesh);
     this.mesh.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
       if (camera.userData.roadsideMirror) return;
-      // Every other frame is enough: the last picture is placed with the view it was taken from.
-      const due = this.frame % 2 === this.turn || this.frame - this.drawnAt > 2;
-      if (!due) return;
-      this.drawnAt = this.frame;
       const reflection = this.mesh.getReflectionCamera(camera);
       reflection.userData.roadsideMirror = true;
       reflection.layers.disable(GROUND_COVER_LAYER);
+      reflection.layers.disable(DISTANT_LAYER);
       draw(renderer, scene, camera, geometry, material, group);
     };
   }
 
   advance(dt: number) {
-    this.frame += 1;
     this.age.value += dt;
   }
 

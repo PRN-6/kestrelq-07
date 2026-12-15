@@ -42,11 +42,32 @@ npm install
 | `npm run format:check` | Check Prettier formatting                                          |
 | `npm run test`         | Run Vitest unit test suite                                         |
 
+## Check the active GPU
+
+The game requests high-performance WebGL 2 when it starts. The browser and operating system choose the adapter. Check its reported name in the hangar, under **System settings → Graphics pipeline**, or with **F3** during play. Some browsers hide the model name.
+
+If the browser rejects the first request, the game retries with the same power preference and allows a slower context. Settings flags this fallback and warns separately about known software renderers. If software rendering appears, check browser graphics acceleration and restart the browser. On multi-GPU Windows laptops, select the browser under **Settings → System → Display → Graphics** and set its GPU preference to **High performance**.
+
 ## Explore Vesper Crossing
 
 Free roam begins inside **Godown 07**, a large freight hall beside the south road. Its doors roll open by themselves after a moment. Walk out, turn right onto the road and head north past the fortress into the town. You return here when your mech is destroyed. The hall is built in `src/game/world/environments/Godown.ts`.
 
-The valley spans 1,152 m on each side. Follow either road out of the original rail district to reach the inner loop and then the outer loop. Look for water towers, silos and ruined blocks along the roads. Beyond the outer loop, a pair of tall chimneys marks a mill in each corner.
+The valley spans **2,304 m on each side** (5.31 km²). Press **M** in free roam to see your heading, squadmates and all four road loops. The simulation keeps running while the map is open. The inner roads pass the rail district and the four upland mills. Follow a main road toward the third loop to find a **green cross**. Stand on the pad to repair your hull.
+
+For the ruins of **Eastgate City**, take the east road from the rail district. The city covers 384 × 384 m with 48 ruined buildings, including a 26-storey tower over 100 m tall. Look for a low skywalk spanning the avenue and a second one split in two farther east. Grapple onto the exposed slabs or take the side streets through the collapsed blocks.
+
+The perimeter road connects eight outlying districts. Each has a pair of guards. Clear them to turn the orange diamond on your map into a check mark. Districts stay clear until the sandbox resets.
+
+| Direction from town | District          | Landmark                                     |
+| ------------------- | ----------------- | -------------------------------------------- |
+| North               | Frostline Array   | Three hillside dishes                        |
+| Northeast           | Crown Quarry      | Stone terraces and a yellow crane            |
+| East                | Meridian Terminal | Twin freight gantries and sidings            |
+| Southeast           | Cinder Works      | Cooling towers and an overhead pipe crossing |
+| South               | Southwind Farm    | Wind turbines and silos                      |
+| Southwest           | Ashfall Estate    | A courtyard surrounded by ruined apartments  |
+| West                | Amber Exchange    | Power lines and transformers                 |
+| Northwest           | Cloudwatch        | Observatory domes and a tracking dish        |
 
 ## Defend the fortress
 
@@ -66,7 +87,9 @@ The mode lives in `src/game/siege/`. Waves are in `SiegePlan.ts`, the layout and
 
 Enemies notice the mech within 15 m in any direction. Beyond that, they scan a 120° forward arc, with sight ranges from 38 to 115 m depending on the unit. Cover blocks their attacks. Once you leave close range and break sight, they watch your last known position for three seconds before resuming patrol.
 
-Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core turns red as it charges. Move sideways, grapple away or duck behind cover to dodge a pulse. At zero hull you return to your starting place after three seconds, with a five-second shield. In free roam, destroyed enemies stay down until you reset the sandbox.
+Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core stays red through a burst. Grauwolf fires three pulses and Phönix fires four. Ameise scouts open with a single shot and switch to pairs if they keep you in sight. Hard variants add one pulse per burst. Getting behind cover interrupts the burst.
+
+These three agile machines can also sidestep incoming fire if they have room. They need a few seconds to recover and can still take damage while moving. At zero hull you return to your starting place after three seconds, with a five-second shield. In free roam, destroyed enemies stay down until you reset the sandbox.
 
 ## Sandbox Controls
 
@@ -74,6 +97,7 @@ Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy 
 | ---------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `W / A / S / D` or Arrow Keys                  | Move mech proxy relative to camera heading                                           |
 | `Shift`                                        | Boost / sprint maneuver                                                              |
+| `M`                                            | Open or close the free roam map                                                      |
 | `Q` / `E`                                      | Fire or release the left / right grapple at the crosshair. Press both for two wires. |
 | `Space`                                        | Jump and pull toward a latched grapple or the midpoint of two anchors.               |
 | `Mouse` (Click canvas to lock cursor, or drag) | Orbit third-person camera & aim independent turret                                   |

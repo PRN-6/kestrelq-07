@@ -1,8 +1,9 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
+import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
-import type { GrappleSystem } from './GrappleSystem';
+import type { CableMode, GrappleSystem } from './GrappleSystem';
 import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
 
 export type MovementLocomotionState = 'idle' | 'walk' | 'run' | 'jump-windup' | 'airborne';
@@ -59,6 +60,23 @@ export interface ProxyMovementResult {
   readonly landingImpactIntensity: number;
   readonly forwardAccel: number;
   readonly lateralTurnAccel: number;
+  /** Present while a grapple cable reels, tows or holds the hull up. */
+  readonly cable?: CableSnapshot;
+}
+
+/** What the grapple cables did to the hull on one fixed step. */
+export interface CableSnapshot {
+  readonly mode: CableMode;
+  /** 0 slack, 1 the winches at full pull or the rope carrying the hull. */
+  readonly tension: number;
+  /** Unit vector from the hull towards whatever pulls it. */
+  readonly pullX: number;
+  readonly pullY: number;
+  readonly pullZ: number;
+  /** The pull ended at its anchor on this step. */
+  readonly arrived: boolean;
+  /** ...by climbing over the edge the hook was set in. */
+  readonly mantled: boolean;
 }
 
 interface ProbeOffset {
@@ -82,6 +100,8 @@ export class ProxyMovementSystem {
   private currentHeadingRad = 0;
   private yawRateRadPerSec = 0;
   private supportGroundY = 0;
+  /** Whether the last step's probes found ground under the hull. */
+  private hadGroundSupport = true;
   private terrainPitchDeg = 0;
   private terrainRollDeg = 0;
 
@@ -101,6 +121,7 @@ export class ProxyMovementSystem {
   private skidding = false;
   private skid = 0;
   private recoilSlide = 0;
+  private readonly cableVelocity = new THREE.Vector3();
 
   constructor(
     physicsWorld: PhysicsWorld,
@@ -116,6 +137,7 @@ export class ProxyMovementSystem {
     this.currentHeadingRad = initialYaw;
     this.yawRateRadPerSec = 0;
     this.supportGroundY = initialGroundY;
+    this.hadGroundSupport = true;
     this.terrainPitchDeg = 0;
     this.terrainRollDeg = 0;
     this.coyoteTimer = 0;
@@ -168,6 +190,11 @@ export class ProxyMovementSystem {
     const vel = rigidBody.linvel();
     const cfg = ENGINE_CONFIG.playerProxy;
     const rideHeight = cfg.chassisHoverHeight;
+    // What the grapple cables were doing at the end of the last step.
+    const cableHeld = this.grapples?.engaged ?? false;
+    const towing = this.grapples?.towing ?? false;
+    const reelAt = this.grapples?.reelTarget ?? null;
+    const wall = this.grapples?.clingNormal ?? null;
 
     if (command.jumpPressed) {
       this.jumpBufferTimer = 0.16;
@@ -242,9 +269,15 @@ export class ProxyMovementSystem {
       rawSupportY = avgY * 0.65 + maxLegY * 0.35;
     }
 
-    this.supportGroundY = hasGroundSupport
-      ? damp(this.supportGroundY, rawSupportY, 16, fixedDt)
-      : this.supportGroundY;
+    // Smooth small steps underfoot; after time in the air (a leap, a cable
+    // haul onto a roof) take the new ground as found rather than easing up
+    // from wherever the hull left the old one.
+    this.supportGroundY = !hasGroundSupport
+      ? this.supportGroundY
+      : this.hadGroundSupport || Math.abs(rawSupportY - this.supportGroundY) < 0.75
+        ? damp(this.supportGroundY, rawSupportY, 16, fixedDt)
+        : rawSupportY;
+    this.hadGroundSupport = hasGroundSupport;
 
     // Also measure extended landing clearance while airborne so legs anticipate touchdown smoothly.
     let groundClearanceMeters = Math.max(0, pos.y - rideHeight - this.supportGroundY);
@@ -300,6 +333,14 @@ export class ProxyMovementSystem {
       desiredHeadingRad = Math.atan2(-wishX, -wishZ);
     }
     if (command.faceYawRad !== undefined) desiredHeadingRad = command.faceYawRad;
+    else if (reelAt && !hasMoveInput) {
+      // Reeled in, the machine turns to face the cable unless it is steered.
+      const dx = reelAt.x - pos.x;
+      const dz = reelAt.z - pos.z;
+      if (Math.hypot(dx, dz) > 3) desiredHeadingRad = Math.atan2(-dx, -dz);
+    }
+    // Clinging to a wall, the hull faces it whichever way it scuttles.
+    if (wall && Math.hypot(wall.x, wall.z) > 0.05) desiredHeadingRad = Math.atan2(wall.x, wall.z);
 
     const boosting = hasMoveInput && command.boostHeld;
     const boostCrouch = boosting ? cfg.sprintCrouchOffsetMeters : 0;
@@ -320,14 +361,17 @@ export class ProxyMovementSystem {
     else if (rawPlanarSpeed < SKID_EXIT_MPS || agreement > 0.8) this.skidding = false;
     this.recoilSlide = Math.max(0, this.recoilSlide - fixedDt);
     const pushedBack = preGrounded && !this.skidding && !hasMoveInput && this.recoilSlide > 0;
+    // Towed by its winches, all four pads plough along like a skid.
     this.skid = damp(
       this.skid,
       this.skidding
         ? clamp(rawPlanarSpeed / 9, 0.4, 1)
-        : pushedBack
-          ? clamp(rawPlanarSpeed / 4.5, 0, 0.8)
-          : 0,
-      this.skidding || pushedBack ? 26 : 14,
+        : towing && preGrounded
+          ? clamp(rawPlanarSpeed / 9, 0.35, 1)
+          : pushedBack
+            ? clamp(rawPlanarSpeed / 4.5, 0, 0.8)
+            : 0,
+      this.skidding || pushedBack || towing ? 26 : 14,
       fixedDt,
     );
 
@@ -442,7 +486,7 @@ export class ProxyMovementSystem {
     let nextVelY = vel.y;
     // Compress the airborne beat for the player leap. The world still
     // integrates one gravity step and ordinary falls use the world default.
-    if (this.jumping && !preGrounded) {
+    if (this.jumping && !preGrounded && !cableHeld) {
       const gravityScale = vel.y > 0 ? cfg.jumpRiseGravityScale : cfg.jumpFallGravityScale;
       nextVelY += ENGINE_CONFIG.gravity.y * (gravityScale - 1) * fixedDt;
     }
@@ -484,7 +528,7 @@ export class ProxyMovementSystem {
       this.landingSquashMeters -
       this.recoilSquashMeters;
 
-    const grounded = !jumpLaunchedThisStep && preGrounded;
+    let grounded = !jumpLaunchedThisStep && preGrounded;
 
     if (!jumpLaunchedThisStep && grounded) {
       this.jumping = false;
@@ -494,28 +538,49 @@ export class ProxyMovementSystem {
       nextVelY = springVelY + Math.abs(ENGINE_CONFIG.gravity.y) * fixedDt;
     }
 
-    const anchor = this.grapples?.step(
-      fixedDt,
-      pos,
-      grounded,
-      jumpLaunchedThisStep || (!grounded && command.jumpPressed),
-    );
-    if (anchor) {
-      const dx = anchor.x - pos.x,
-        dy = anchor.y - pos.y,
-        dz = anchor.z - pos.z;
-      const distance = Math.hypot(dx, dy, dz);
-      // Reel in quickly across a gap, then ease off near the surface. Leave
-      // the launch impulse intact and let Rapier handle impacts along the way.
-      const rate = Math.min(42 / distance, 3.5);
-      this.currentVelX = damp(this.currentVelX, dx * rate, 9, fixedDt);
-      this.currentVelZ = damp(this.currentVelZ, dz * rate, 9, fixedDt);
-      const lift = clamp(dy * rate + 2.7, -24, 32);
-      nextVelY = Math.max(nextVelY, damp(nextVelY, lift, 10, fixedDt));
+    let cable: CableSnapshot | undefined;
+    if (this.grapples) {
+      // A jump while a hook is out asks its winch to reel in.
+      this.grapples.step(
+        fixedDt,
+        pos,
+        grounded,
+        jumpLaunchedThisStep || (!grounded && command.jumpPressed),
+      );
+      this.cableVelocity.set(this.currentVelX, nextVelY, this.currentVelZ);
+      const held = this.grapples.constrain(
+        fixedDt,
+        pos,
+        this.cableVelocity,
+        vel,
+        grounded,
+        rigidBody.mass(),
+        hasMoveInput ? wishX : 0,
+        hasMoveInput ? wishZ : 0,
+      );
+      if (held.mode !== 'none' || held.arrived) {
+        this.currentVelX = this.cableVelocity.x;
+        this.currentVelZ = this.cableVelocity.z;
+        nextVelY = this.cableVelocity.y;
+        // The cable, not the jump, decides how it flies from here.
+        this.jumping = false;
+        cable = {
+          mode: held.mode,
+          tension: held.tension,
+          pullX: held.direction.x,
+          pullY: held.direction.y,
+          pullZ: held.direction.z,
+          arrived: held.arrived,
+          mantled: held.mantled,
+        };
+      }
     }
 
     rigidBody.setLinvel({ x: this.currentVelX, y: nextVelY, z: this.currentVelZ }, true);
 
+    // On a wall the feet stand on the wall, not the ground.
+    const clinging = cable?.mode === 'cling';
+    if (clinging) grounded = false;
     this.wasGrounded = grounded;
     this.prevVelY = vel.y;
 
@@ -523,7 +588,7 @@ export class ProxyMovementSystem {
     let jumpPhase: JumpPhase = 'none';
     if (this.jumpWindupTimer > 0 || jumpWindupStartedThisStep) {
       jumpPhase = 'windup';
-    } else if (!grounded) {
+    } else if (!grounded && !clinging) {
       if (nextVelY > 2.2) {
         jumpPhase = 'launch';
       } else if (nextVelY < -2.2) {
@@ -570,6 +635,7 @@ export class ProxyMovementSystem {
       landingImpactIntensity,
       forwardAccel: this.forwardAccel,
       lateralTurnAccel: this.lateralTurnAccel,
+      cable,
     };
   }
 }

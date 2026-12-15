@@ -30,6 +30,10 @@ export class DebugTelemetry {
   private cachedHardwareInfo: RendererHardwareInfo | null = null;
   private lastFixedStepMs = 0;
 
+  invalidateHardwareInfo(): void {
+    this.cachedHardwareInfo = null;
+  }
+
   recordFixedStepDuration(durationMs: number): void {
     this.lastFixedStepMs = this.lastFixedStepMs * 0.85 + durationMs * 0.15;
   }

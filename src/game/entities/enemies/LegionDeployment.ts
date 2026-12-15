@@ -1,6 +1,7 @@
 import type { EnemyUnitSpawnConfig } from '@/game/entities/enemies/EnemyUnit';
 import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
 import { crossZ, roadX } from '@/game/world/terrain/Valley';
+import { DISTRICTS } from '@/game/world/Frontier';
 import type { CombatSectorInfo, EnemyThreatLevel, Vector3Snapshot } from '@/types/engine';
 
 export interface LegionDeployment {
@@ -9,6 +10,34 @@ export interface LegionDeployment {
   readonly threat: EnemyThreatLevel;
   readonly cfg: Omit<EnemyUnitSpawnConfig, 'spec' | 'threat' | 'area'>;
 }
+
+// The two open lanes through each yard run between the buildings and across the forecourt.
+const frontierPatrols = DISTRICTS.flatMap(({ kind, name, x, z, guards }) =>
+  guards.map((unit, index): LegionDeployment => {
+    const path: [number, number][] =
+      index === 0
+        ? [
+            [-36, 6],
+            [34, 6],
+          ]
+        : [
+            [8, -37],
+            [8, -8],
+          ];
+    const stops = path.map(([u, v]) => ({ x: x + u, y: 0, z: z + v }));
+    return {
+      unit,
+      area: name,
+      threat: 'hard',
+      cfg: {
+        instanceId: `frontier-${kind}-${unit}`,
+        spawn: stops[0]!,
+        patrolPoints: unit === 'skorpion' ? undefined : stops,
+        initialYawRad: unit === 'skorpion' ? Math.PI : undefined,
+      },
+    };
+  }),
+);
 
 /** Where each machine starts, the area it defends, its threat level, and its patrol loop. */
 export const LEGION_DEPLOYMENTS: readonly LegionDeployment[] = [
@@ -373,6 +402,7 @@ export const LEGION_DEPLOYMENTS: readonly LegionDeployment[] = [
       ],
     },
   },
+  ...frontierPatrols,
 ];
 
 const LEGS = LEGION_DEPLOYMENTS.flatMap(({ cfg }) => {
@@ -388,9 +418,9 @@ export function patrolClearance(x: number, z: number): number {
       dz = to.z - from.z;
     const along = ((x - from.x) * dx + (z - from.z) * dz) / (dx * dx + dz * dz || 1);
     const t = Math.max(0, Math.min(1, along));
-    nearest = Math.min(nearest, Math.hypot(from.x + dx * t - x, from.z + dz * t - z));
+    nearest = Math.min(nearest, (from.x + dx * t - x) ** 2 + (from.z + dz * t - z) ** 2);
   }
-  return nearest;
+  return Math.sqrt(nearest);
 }
 
 export interface SectorUnitRef {

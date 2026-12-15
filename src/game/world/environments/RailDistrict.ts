@@ -9,6 +9,7 @@ import {
   verge,
 } from '../terrain/Valley';
 import type { Point, Scenery } from './Scenery';
+import { CITY, CITY_HALF, DISTRICTS, SERVICE_STOPS } from '../Frontier';
 
 const rust = '#86412d',
   iron = '#373837',
@@ -33,7 +34,15 @@ function numberMark(s: Scenery, x: number, y: number, z: number, h: number) {
 }
 
 // Ribbed boxcars frame the breach. Each body uses a single collision shape.
-function boxcar(s: Scenery, x: number, y: number, z: number, paint: string, yaw = 0, roll = 0) {
+export function boxcar(
+  s: Scenery,
+  x: number,
+  y: number,
+  z: number,
+  paint: string,
+  yaw = 0,
+  roll = 0,
+) {
   const c = Math.cos(yaw),
     t = Math.sin(yaw);
   const local = (u: number, v: number, w: number): Point => {
@@ -152,7 +161,14 @@ function viaduct(s: Scenery) {
   s.rubble(3.1, z - 4.7, 3.8, 41);
 }
 
-function ruin(s: Scenery, x: number, z: number, cols: number, floors: number, paint: string) {
+export function ruin(
+  s: Scenery,
+  x: number,
+  z: number,
+  cols: number,
+  floors: number,
+  paint: string,
+) {
   const ground = heightAt(x, z),
     width = cols * 3.75,
     depth = 9.8;
@@ -325,7 +341,7 @@ function waterTower(s: Scenery, x: number, z: number) {
     s.block('steel', x, y + 1 + j * 0.39, z + 4.76, 0.814, 0.04, 0.08, iron);
 }
 
-function barrier(s: Scenery, x: number, z: number, yaw: number) {
+export function barrier(s: Scenery, x: number, z: number, yaw: number) {
   const y = heightAt(x, z);
   s.block('masonry', x, y + 0.235, z, 4.65, 0.72, 1.08, cement, yaw);
   s.block('masonry', x, y + 0.81, z, 4.54, 1.19, 0.63, pale, yaw);
@@ -398,7 +414,7 @@ function linePoles(s: Scenery) {
   }
 }
 
-function chimney(s: Scenery, x: number, z: number, h: number) {
+export function chimney(s: Scenery, x: number, z: number, h: number) {
   const y = heightAt(x, z);
   s.block('drum', x, y + h * 0.5, z, 4.9, h, 4.9, '#754639');
   s.solid(x, y + h * 0.5, z, 4.44, h, 4.44);
@@ -411,7 +427,7 @@ function chimney(s: Scenery, x: number, z: number, h: number) {
   s.block('drum', x, y - 0.6, z, 5.6, 3, 5.6, dark);
 }
 
-function silo(s: Scenery, x: number, z: number) {
+export function silo(s: Scenery, x: number, z: number) {
   const y = heightAt(x, z);
   s.block('drum', x, y + 5, z, 10.8, 11.46, 10.8, '#777b72');
   s.block('drum', x, y + 8.9, z, 10.89, 1.22, 10.89, rust);
@@ -465,18 +481,24 @@ function mill(s: Scenery, x: number, z: number, paint: string, h: number) {
 }
 
 function outerDistricts(s: Scenery) {
+  s.reserve(CITY.x, CITY.z, CITY_HALF + 7, CITY_HALF + 7);
+  for (const { x, z } of DISTRICTS) s.reserve(x, z, 47, 47);
+  for (const { x, z } of SERVICE_STOPS) s.reserve(x, z, 16, 16);
   // Leave the main roads and their intersections unobstructed.
   for (const sign of [-1, 1]) {
     waterTower(s, roadX(sign * 180) + 27, sign * 180);
     ruin(s, roadX(sign * 326) - 29, sign * 326, 5, 5, '#927c69');
     chimney(s, roadX(sign * 390) + 23, sign * 390, 34);
+    // The eastern approach now leads into the city street grid.
+    if (sign > 0) continue;
     waterTower(s, sign * 322, crossZ(sign * 322) - 24);
     ruin(s, sign * 180, crossZ(sign * 180) + 29, 4, 4, '#ad9576');
     silo(s, sign * 397, crossZ(sign * 397) + 26);
     silo(s, sign * 409, crossZ(sign * 409) + 26);
   }
   for (const radius of RING_ROADS) {
-    const count = radius === RING_ROADS[0] ? 16 : 32;
+    const count =
+      radius === RING_ROADS[0] ? 16 : radius === RING_ROADS[1] ? 32 : Math.round(radius / 22);
     for (let i = 0; i < count; i++) {
       const a = ((i + 0.5) * Math.PI * 2) / count;
       const r = ringRadius(a, radius) + (i % 2 ? -28 : 28);

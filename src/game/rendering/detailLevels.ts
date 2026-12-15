@@ -7,6 +7,12 @@ import { MeshoptSimplifier } from 'three/examples/jsm/libs/meshopt_simplifier.mo
  */
 export const GROUND_COVER_LAYER = 1;
 
+/**
+ * Render layer for things too far away to show in a puddle: the player's view
+ * and the sun's shadows draw them, the small mirrors in the road do not.
+ */
+export const DISTANT_LAYER = 2;
+
 export interface DetailLevel {
   readonly geometry: THREE.BufferGeometry;
   /** Largest visible deviation from the full model, in its own units. */

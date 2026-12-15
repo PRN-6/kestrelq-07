@@ -1,3 +1,4 @@
+import { FpsMeter } from './FpsMeter';
 import { useEffect, useRef, useState } from 'react';
 import { inviteUrlFor } from '@/game/net/invite';
 import { MAX_PLAYERS } from '@/game/net/messages';
@@ -5,6 +6,7 @@ import { useGameStore } from '@/stores/useGameStore';
 import type { ReticleTelemetry } from '@/types/engine';
 import { CombatReadout, DefenseReadout } from '@/ui/hud/CombatReadout';
 import { SiegeHud } from '@/ui/hud/SiegeHud';
+import { PatrolMap } from '@/ui/hud/PatrolMap';
 import { WeaponReadout } from '@/ui/hud/WeaponReadout';
 import './SandboxHud.css';
 
@@ -307,12 +309,14 @@ export function SandboxHud() {
           </div>
 
           {engine && <CombatReadout engine={engine} />}
+          <FpsMeter />
         </>
       )}
 
       {engine && <DefenseReadout engine={engine} />}
       {engine && <WeaponReadout engine={engine} />}
       {engine && <SiegeHud engine={engine} />}
+      {engine?.battleMode === 'patrol' && <PatrolMap engine={engine} />}
       {notice && (
         <div role="status" className="hud-notice">
           {notice}

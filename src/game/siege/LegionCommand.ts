@@ -99,8 +99,6 @@ interface Brain {
   part: FortressPart | null;
   integrity: number;
   coverLeft: number;
-  dodgeRest: number;
-  dodgeTime: number;
   side: 1 | -1;
   stuck: number;
   readonly last: Spot;
@@ -157,8 +155,8 @@ export class LegionCommand {
     this.brains.set(unit, {
       ...{ unit, role: ROLES[unit.spec.id], lane, tour: unit.tour, think: this.random() * 0.4 },
       ...{ mood: 'advance', patience: 0, goal: null, via: this.flank(unit, lane), pilot: null },
-      ...{ part: null, integrity: unit.currentIntegrity, coverLeft: 1, dodgeRest: 0 },
-      ...{ dodgeTime: 0, side: this.random() < 0.5 ? 1 : -1, stuck: 0, last: { x, z } },
+      ...{ part: null, integrity: unit.currentIntegrity, coverLeft: 1 },
+      ...{ side: this.random() < 0.5 ? 1 : -1, stuck: 0, last: { x, z } },
       ...{ shellsLeft: SALVO_SIZE, shellClock: 4 + this.random() * 3, salvos: 0 },
     });
   }
@@ -206,27 +204,14 @@ export class LegionCommand {
     const orders = unit.orders!;
     const pos = unit.position;
     orders.nudge.x = orders.nudge.z = 0;
-    brain.dodgeRest -= dt;
-    brain.dodgeTime -= dt;
-    const threat = brain.pilot ?? this.contact?.pilot ?? null;
-    if (role.agile && brain.dodgeRest <= 0)
-      for (const pilot of pilots)
-        if (this.underGun(unit, pilot)) {
-          // Not every gunner is fast enough, and early waves are slower.
-          brain.dodgeRest = 1.5 + this.random() * 2.2 - this.skill * 0.7;
-          if (this.random() < 0.45 + this.skill * 0.4) {
-            brain.dodgeTime = 0.42;
-            brain.side = this.freeSide(pos, pilot.position, brain.side);
-          }
-          break;
-        }
-    if (brain.dodgeTime > 0 && threat) {
-      const dx = pos.x - threat.position.x,
-        dz = pos.z - threat.position.z,
-        length = Math.hypot(dx, dz) || 1;
-      const speed = unit.spec.patrolSpeedMps * 1.45;
-      orders.nudge.x = (-dz / length) * brain.side * speed;
-      orders.nudge.z = (dx / length) * brain.side * speed;
+    // Assault units can anticipate a visible pilot's aim before a shot leaves.
+    if (role.agile && unit.canDodge) {
+      for (const pilot of pilots) {
+        if (!pilot.aim || !this.underGun(unit, pilot) || !this.canSee(pos, pilot.position))
+          continue;
+        unit.tryDodge(pilot.aim, this.skill);
+        break;
+      }
     }
 
     // A machine that walks without getting anywhere looks for another way.
@@ -600,17 +585,6 @@ export class LegionCommand {
     if (distance > 120 || distance < 6) return false;
     const off = wrapAngleRadians(Math.atan2(dx, dz) - Math.atan2(pilot.aim.x, pilot.aim.z));
     return Math.abs(off) < Math.atan2(unit.spec.hullRadius * 1.1, distance);
-  }
-
-  /** The side to jump to: the usual one, unless something solid is there. */
-  private freeSide(pos: Spot, threat: Spot, preferred: 1 | -1): 1 | -1 {
-    const dx = pos.x - threat.x,
-      dz = pos.z - threat.z,
-      length = Math.hypot(dx, dz) || 1;
-    const side = this.random() < 0.6 ? preferred : preferred === 1 ? -1 : 1;
-    const open = (s: number) =>
-      this.nav.isOpen(pos.x - (dz / length) * s * 4, pos.z + (dx / length) * s * 4);
-    return open(side) ? side : side === 1 ? -1 : 1;
   }
 
   private hasShot(unit: EnemyUnit, target: LegionTarget): boolean {

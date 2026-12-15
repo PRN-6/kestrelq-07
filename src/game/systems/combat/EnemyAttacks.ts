@@ -77,6 +77,7 @@ export class EnemyAttacks {
   });
   private readonly muzzle = new THREE.Vector3();
   private readonly pulses: Pulse[] = [];
+  private readonly spareMeshes: THREE.Mesh[] = [];
   private shield = SHIELD_SECONDS;
   private respawn = 0;
   private hull = 100;
@@ -126,7 +127,7 @@ export class EnemyAttacks {
       source,
       direction: contact.direction.clone(),
       remaining: contact.pulseReach,
-      damage: contact.profile.damage,
+      damage: contact.pulseDamage,
       speed: contact.pulseSpeed,
       weight: contact.weight,
       passed: false,
@@ -167,12 +168,17 @@ export class EnemyAttacks {
     muzzle: THREE.Vector3,
     weight: number,
   ): THREE.Mesh {
-    const mesh = new THREE.Mesh(this.geometry, this.material);
-    mesh.name = 'Legion pulse';
+    let mesh = this.spareMeshes.pop();
+    if (!mesh) {
+      mesh = new THREE.Mesh(this.geometry, this.material);
+      mesh.name = 'Legion pulse';
+      mesh.add(new THREE.Mesh(this.tailGeometry, this.tailMaterial));
+    }
     mesh.position.set(origin.x, origin.y, origin.z);
     mesh.quaternion.setFromUnitVectors(forward, direction);
-    mesh.scale.setScalar(1 + weight * 1.1);
-    mesh.add(new THREE.Mesh(this.tailGeometry, this.tailMaterial));
+    const size = 1 + weight * 1.1;
+    // Leave a visible gap between fast pulses. Heavy single shots keep their long trail.
+    mesh.scale.set(size, size, weight <= 0.3 ? 0.54 : size);
     this.group.add(mesh);
     this.effects.legionMuzzle(muzzle, direction, weight);
     this.hooks.onEnemyShot?.(muzzle, weight);
@@ -236,7 +242,7 @@ export class EnemyAttacks {
           this.checkNearMiss(pulse);
           continue;
         }
-        pulse.mesh.removeFromParent();
+        this.recycle(pulse.mesh);
         this.pulses.splice(i, 1);
         if (!hit) continue;
         pos.copy(hit.point);
@@ -320,8 +326,13 @@ export class EnemyAttacks {
     }
   }
 
+  private recycle(mesh: THREE.Mesh): void {
+    mesh.removeFromParent();
+    if (this.spareMeshes.length < 32) this.spareMeshes.push(mesh);
+  }
+
   private clearPulses() {
-    for (const pulse of this.pulses) pulse.mesh.removeFromParent();
+    for (const pulse of this.pulses) this.recycle(pulse.mesh);
     this.pulses.length = 0;
   }
 
@@ -336,6 +347,7 @@ export class EnemyAttacks {
 
   dispose() {
     this.clearPulses();
+    this.spareMeshes.length = 0;
     this.geometry.dispose();
     this.material.dispose();
     this.tailGeometry.dispose();

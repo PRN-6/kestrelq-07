@@ -17,6 +17,7 @@ export type InputAction =
   | 'toggleDebug'
   | 'toggleCameraMode'
   | 'toggleCockpit'
+  | 'toggleMap'
   | 'toggleTime'
   | 'toggleRain'
   | 'togglePhysicsDebug';
@@ -42,6 +43,7 @@ export const DEFAULT_KEY_BINDINGS: InputBindingMap = {
   toggleDebug: ['F3'],
   toggleCameraMode: ['KeyC'],
   toggleCockpit: ['KeyV'],
+  toggleMap: ['KeyM'],
   toggleTime: ['KeyN'],
   toggleRain: ['KeyP'],
   togglePhysicsDebug: ['F4'],
@@ -66,6 +68,7 @@ export const ACTION_LABELS: Record<InputAction, string> = {
   toggleDebug: 'Telemetry Overlay',
   toggleCameraMode: 'Toggle Camera Mode',
   toggleCockpit: 'Cockpit / Third-Person View',
+  toggleMap: 'Free Roam Map',
   toggleTime: 'Day / Night',
   toggleRain: 'Clear / Rain',
   togglePhysicsDebug: 'Physics Collider Wireframe',
