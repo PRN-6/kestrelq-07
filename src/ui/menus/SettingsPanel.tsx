@@ -1,6 +1,12 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { QUALITY_PRESET_ORDER, QUALITY_PRESETS } from '@/config/qualityPresets';
 import { ACTION_LABELS, DEFAULT_KEY_BINDINGS, type InputAction } from '@/game/input/KeyBindings';
+import {
+  discoverWebGLAdapters,
+  GRAPHICS_PREFERENCE_LABELS,
+  probeWebGPUAdapters,
+} from '@/game/rendering/GraphicsDevice';
+import type { GraphicsPowerPreference } from '@/types/engine';
 import { useGameStore } from '@/stores/useGameStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { TacticalButton } from '@/ui/components/TacticalButton';
@@ -68,24 +74,129 @@ function ModeSelector<T extends string>({
 
 function GraphicsDevice() {
   const device = useGameStore((s) => s.stats?.rendererInfo);
-  if (!device) return null;
+  const engine = useGameStore((s) => s.engineInstance);
+  const room = useGameStore((s) => s.room);
+  const requestEngineReboot = useGameStore((s) => s.requestEngineReboot);
+  const gpuPreference = useSettingsStore((s) => s.gpuPreference ?? 'high-performance');
+  const updateSettings = useSettingsStore((s) => s.updateSettings);
+
+  const [scanTick, setScanTick] = useState(0);
+  const webglProbe = useMemo(() => {
+    void scanTick;
+    return discoverWebGLAdapters(device);
+  }, [device, scanTick]);
+  const [webgpuAdapters, setWebgpuAdapters] = useState<readonly string[]>([]);
+
+  useEffect(() => {
+    const hasGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    if (!hasGpu) return;
+    let cancelled = false;
+    void probeWebGPUAdapters().then((adapters) => {
+      if (!cancelled) setWebgpuAdapters(adapters);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanTick]);
+
+  const activePreference = device?.powerPreference ?? engine?.activeGpuPreference ?? null;
+  const pendingRestart = activePreference !== null && gpuPreference !== activePreference;
+  const extraAdapters = webgpuAdapters.filter(
+    (name) => !webglProbe.distinctWebglGpus.includes(name),
+  );
+
   return (
-    <div className="border-l-2 border-[#556348] pl-3 text-xs leading-relaxed text-[#b8b6ad]">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-        <span className="font-mono text-[10px] tracking-widest text-[#9ba58f]">WEBGL GPU</span>
-        <strong className="break-words text-[#e6e4dc]" title={device.renderer}>
-          {device.gpuName ?? 'Browser hides adapter name'}
-        </strong>
-      </div>
-      <div>High performance requested at startup.</div>
-      {device.graphicsMode !== 'standard' && (
-        <p role="status" className="mt-1 text-[#efb353]">
-          {device.graphicsMode === 'software'
-            ? 'The browser is rendering on the CPU.'
-            : 'The browser only accepted a compatibility context.'}{' '}
-          Check browser graphics acceleration and restart the browser.
-        </p>
+    <div className="space-y-2 border-l-2 border-[#556348] pl-3 text-xs leading-relaxed text-[#b8b6ad]">
+      {device && (
+        <>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <span className="font-mono text-[10px] tracking-widest text-[#9ba58f]">ACTIVE GPU</span>
+            <strong className="break-words text-[#e6e4dc]" title={device.renderer}>
+              {device.gpuName ?? 'Browser hides adapter name'}
+            </strong>
+          </div>
+          {device.graphicsMode !== 'standard' && (
+            <p role="status" className="text-[#efb353]">
+              {device.graphicsMode === 'software'
+                ? 'The browser is rendering on the CPU.'
+                : 'The browser only accepted a compatibility context.'}{' '}
+              Check browser graphics acceleration and restart the browser.
+            </p>
+          )}
+        </>
       )}
+
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="gpu-adapter-select"
+            className="font-mono text-[10px] tracking-widest text-[#9ba58f] uppercase"
+          >
+            Select GPU Adapter
+          </label>
+          <button
+            type="button"
+            onClick={() => setScanTick((n) => n + 1)}
+            className="cursor-pointer font-mono text-[10px] tracking-wider text-[#879974] uppercase hover:text-[#e6e4dc]"
+          >
+            Rescan
+          </button>
+        </div>
+        <select
+          id="gpu-adapter-select"
+          aria-label="Select GPU Adapter"
+          value={gpuPreference}
+          onChange={(e) =>
+            updateSettings({ gpuPreference: e.target.value as GraphicsPowerPreference })
+          }
+          className="w-full cursor-pointer border border-[#353d37] bg-[#141816] px-2.5 py-1.5 font-mono text-[11px] text-[#e6e4dc] outline-none hover:border-[#556348] focus:border-[#879974]"
+        >
+          {webglProbe.options.map((opt) => (
+            <option key={opt.preference} value={opt.preference}>
+              {opt.gpuName
+                ? `${GRAPHICS_PREFERENCE_LABELS[opt.preference]} — ${opt.gpuName}`
+                : !opt.available
+                  ? `${GRAPHICS_PREFERENCE_LABELS[opt.preference]} (Unavailable)`
+                  : GRAPHICS_PREFERENCE_LABELS[opt.preference]}
+            </option>
+          ))}
+        </select>
+        {extraAdapters.length > 0 ? (
+          <p className="text-[11px] text-[#8d948d]">
+            System also reports: {extraAdapters.join(', ')}. If WebGL uses one GPU for all modes,
+            assign your browser to High Performance in OS Graphics Settings.
+          </p>
+        ) : (
+          webglProbe.distinctWebglGpus.length === 1 && (
+            <p className="text-[11px] text-[#8d948d]">
+              Browser exposes only {webglProbe.distinctWebglGpus[0]} for all modes. On dual-GPU
+              laptops, set your browser to High Performance in Windows Display → Graphics Settings
+              and restart the browser to use a dedicated NVIDIA/AMD GPU.
+            </p>
+          )
+        )}
+        {pendingRestart && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border border-[#9c6c25]/60 bg-[#241c12]/80 px-2.5 py-1.5 text-[11px] text-[#efb353]"
+          >
+            <span>
+              {room.active
+                ? 'Saved. Leave co-op room and restart to switch GPU.'
+                : 'Restart engine to switch WebGL adapter.'}
+            </span>
+            {!room.active && (
+              <button
+                type="button"
+                onClick={requestEngineReboot}
+                className="cursor-pointer border border-[#efb353]/70 bg-[#362918] px-2 py-0.5 font-mono text-[10px] text-[#f7d89c] uppercase hover:bg-[#493720]"
+              >
+                Switch &amp; Restart
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -93,8 +204,23 @@ function GraphicsDevice() {
 export function SettingsPanel() {
   const engine = useGameStore((s) => s.engineInstance);
   const room = useGameStore((s) => s.room);
+  const activeGpuPreference = useGameStore(
+    (s) => s.stats?.rendererInfo.powerPreference ?? s.engineInstance?.activeGpuPreference ?? null,
+  );
+  const requestEngineReboot = useGameStore((s) => s.requestEngineReboot);
   const settings = useSettingsStore();
   const inBattle = engine?.settingsOpenedFromBattle ?? false;
+  const gpuChangePending =
+    activeGpuPreference !== null &&
+    (settings.gpuPreference ?? 'high-performance') !== activeGpuPreference;
+
+  const applyAndReturn = () => {
+    if (gpuChangePending && !room.active) {
+      requestEngineReboot();
+      return;
+    }
+    engine?.closeSettings();
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -132,8 +258,8 @@ export function SettingsPanel() {
           {room.active ? 'Leave Room & Exit' : 'Exit to Hangar'}
         </TacticalButton>
       )}
-      <TacticalButton variant="primary" hotkey="ESC" onClick={() => engine?.closeSettings()}>
-        Apply &amp; Return
+      <TacticalButton variant="primary" hotkey="ESC" onClick={applyAndReturn}>
+        {gpuChangePending && !room.active ? 'Apply, Restart & Return' : 'Apply & Return'}
       </TacticalButton>
     </div>
   );

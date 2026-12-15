@@ -63,7 +63,9 @@ import type {
   EngineErrorInfo,
   EngineEventMap,
   GamePhase,
+  GraphicsPowerPreference,
   QualityPresetName,
+  RendererHardwareInfo,
   RoomPlayerStatus,
   SiegeInfo,
   Vector3Snapshot,
@@ -73,6 +75,7 @@ import type {
 import { createLogger } from '@/utils/logger';
 
 export interface EngineSettingsPayload extends WorldSettings {
+  readonly gpuPreference?: GraphicsPowerPreference;
   readonly qualityPreset: QualityPresetName;
   readonly resolutionScale: number;
   readonly exposure: number;
@@ -157,6 +160,7 @@ export class GameEngine {
   private windowResizeHandler: (() => void) | null = null;
 
   private settings: EngineSettingsPayload;
+  private bootGpuPreference: GraphicsPowerPreference | null = null;
   private initialized = false;
   private disposed = false;
 
@@ -227,6 +231,14 @@ export class GameEngine {
     return this.disposed;
   }
 
+  get activeGpuPreference(): GraphicsPowerPreference | null {
+    return this.bootGpuPreference;
+  }
+
+  get graphicsHardwareInfo(): RendererHardwareInfo | null {
+    return this.renderer?.getHardwareInfo() ?? null;
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized || this.disposed) {
       return;
@@ -241,11 +253,14 @@ export class GameEngine {
       this.scene.matrixAutoUpdate = false;
       this.scene.matrixWorldAutoUpdate = false;
 
+      const requestedGpu = this.settings.gpuPreference ?? 'high-performance';
       this.renderer = new Renderer(
         this.container,
         () => this.handleContextLost(),
         () => this.handleContextRestored(),
+        requestedGpu,
       );
+      this.bootGpuPreference = requestedGpu;
 
       this.emitLoadingProgress(0.24, 'ASSETS', 'Configuring GLTF / Draco / Meshopt / KTX2 loaders');
       this.assetManager = new AssetManager();
@@ -400,7 +415,8 @@ export class GameEngine {
         },
       );
       this.artillerySystem.onShot = (origin, direction) => {
-        if (!this.inCoopBattle || this.room?.isHost) this.engagement?.reactToShot(origin, direction);
+        if (!this.inCoopBattle || this.room?.isHost)
+          this.engagement?.reactToShot(origin, direction);
       };
       this.artillerySystem.onLocalShot = (origin, direction, velocity) => {
         if (this.inCoopBattle && this.room) {

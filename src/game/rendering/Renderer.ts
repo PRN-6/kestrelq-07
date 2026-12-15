@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { QualityPresetConfig, RendererHardwareInfo } from '@/types/engine';
+import type {
+  GraphicsPowerPreference,
+  QualityPresetConfig,
+  RendererHardwareInfo,
+} from '@/types/engine';
 import { clamp } from '@/utils/math';
 import { createGameContext, describeGraphicsDevice } from './GraphicsDevice';
 
@@ -23,12 +27,19 @@ export class Renderer {
   private contextRestoredHandler: (() => void) | null = null;
   private disposed = false;
   private readonly fallback: boolean;
+  private readonly powerPreference: GraphicsPowerPreference;
 
-  constructor(container: HTMLElement, onContextLost?: () => void, onContextRestored?: () => void) {
+  constructor(
+    container: HTMLElement,
+    onContextLost?: () => void,
+    onContextRestored?: () => void,
+    powerPreference: GraphicsPowerPreference = 'high-performance',
+  ) {
     this.container = container;
+    this.powerPreference = powerPreference;
 
     this.canvas = document.createElement('canvas');
-    const { context, fallback } = createGameContext(this.canvas);
+    const { context, fallback } = createGameContext(this.canvas, powerPreference);
     this.fallback = fallback;
     this.instance = new THREE.WebGLRenderer({ canvas: this.canvas, context, antialias: true });
     this.canvas.style.width = '100%';
@@ -135,6 +146,7 @@ export class Renderer {
       vendor,
       renderer,
       ...describeGraphicsDevice(renderer, this.fallback),
+      powerPreference: this.powerPreference,
       pixelRatio: this.instance.getPixelRatio(),
       viewportWidth: this.viewportWidth,
       viewportHeight: this.viewportHeight,

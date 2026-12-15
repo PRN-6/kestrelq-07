@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { EngineHost } from '@/app/EngineHost';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { useGameStore } from '@/stores/useGameStore';
@@ -59,13 +58,14 @@ function GameOverlayRouter({ onRebootEngine }: { onRebootEngine: () => void }) {
 }
 
 export function App() {
-  const [rebootToken, setRebootToken] = useState(0);
+  const rebootToken = useGameStore((s) => s.rebootToken);
+  const requestEngineReboot = useGameStore((s) => s.requestEngineReboot);
 
   return (
-    <ErrorBoundary onReset={() => setRebootToken((n) => n + 1)}>
+    <ErrorBoundary onReset={requestEngineReboot}>
       <main className="relative h-screen w-screen overflow-hidden bg-[#0a0c0b] select-none">
         <EngineHost rebootToken={rebootToken} />
-        <GameOverlayRouter onRebootEngine={() => setRebootToken((n) => n + 1)} />
+        <GameOverlayRouter onRebootEngine={requestEngineReboot} />
       </main>
     </ErrorBoundary>
   );

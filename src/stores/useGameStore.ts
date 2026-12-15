@@ -30,8 +30,10 @@ interface GameStoreState {
   room: CoopRoomState;
   coopPanelOpen: boolean;
   engineInstance: GameEngine | null;
+  rebootToken: number;
 
   setEngineInstance: (engine: GameEngine | null) => void;
+  requestEngineReboot: () => void;
   setPhase: (phase: GamePhase) => void;
   setLoading: (loading: LoadingProgressInfo) => void;
   setError: (error: EngineErrorInfo | null) => void;
@@ -62,8 +64,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
   room: INITIAL_ROOM,
   coopPanelOpen: false,
   engineInstance: null,
+  rebootToken: 0,
 
   setEngineInstance: (engineInstance) => set({ engineInstance }),
+  requestEngineReboot: () => set((s) => ({ rebootToken: s.rebootToken + 1 })),
   setPhase: (phase) => set({ phase }),
   setLoading: (loading) => set({ loading }),
   setError: (error) => set({ error }),

@@ -13,6 +13,7 @@ function selectEngineSettings(
   return {
     timeOfDay: state.timeOfDay,
     weather: state.weather,
+    gpuPreference: state.gpuPreference ?? 'high-performance',
     qualityPreset: state.qualityPreset,
     resolutionScale: state.resolutionScale,
     exposure: state.exposure,

@@ -7,6 +7,8 @@ export type FutureCameraMode = CameraMode | 'over-the-shoulder' | 'weapon-aim' |
 
 export type QualityPresetName = 'low' | 'medium' | 'high' | 'ultra';
 
+export type GraphicsPowerPreference = 'high-performance' | 'default' | 'low-power';
+
 export interface WorldSettings {
   readonly timeOfDay: 'day' | 'night' | 'cycle';
   readonly weather: 'clear' | 'rain' | 'dynamic';
@@ -40,6 +42,7 @@ export interface RendererHardwareInfo {
   readonly renderer: string;
   readonly gpuName: string | null;
   readonly graphicsMode: 'standard' | 'compatibility' | 'software';
+  readonly powerPreference?: GraphicsPowerPreference;
   readonly pixelRatio: number;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
