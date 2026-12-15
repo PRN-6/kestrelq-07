@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 for (const name of ['player-mech', 'player-mech-lod1', 'player-mech-lod2']) {
-  const file = readFileSync(join('public/assets/models/mech', name + '.glb'));
+  const file = readFileSync(join('public/assets/models/mech/q07', name + '.glb'));
   const size = file.readUInt32LE(12);
   const gltf = JSON.parse(file.toString('utf8', 20, 20 + size));
   const prims = gltf.nodes.flatMap((n) => gltf.meshes[n.mesh]?.primitives ?? []);

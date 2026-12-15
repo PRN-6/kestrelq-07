@@ -1,3 +1,7 @@
+import type { PlayerMechId } from './mech';
+import type { HuntInfo } from '@/game/hunt/HuntMission';
+import type { AbilityStatus, RadarContact } from '@/game/systems/combat/MechAbilities';
+
 export type GamePhase =
   'booting' | 'loading' | 'menu' | 'playing' | 'paused' | 'settings' | 'debrief' | 'error';
 
@@ -85,6 +89,9 @@ export type GrappleState = 'ready' | 'flying' | 'attached' | 'pulling' | 'miss';
 export type WeaponId = 'cannon' | 'minigun';
 
 export interface ReticleTelemetry {
+  readonly scopeZoom: number;
+  readonly thermal: boolean;
+  readonly ability: AbilityStatus;
   readonly weapon: WeaponId;
   readonly minigunBurstRemaining: number;
   /** Minigun barrels: 0 is cold, 1 has seized. */
@@ -150,9 +157,10 @@ export interface CombatSectorInfo {
 }
 
 /** Free roam against the garrison, or holding the fortress against waves. */
-export type BattleMode = 'patrol' | 'siege';
+export type BattleMode = 'patrol' | 'siege' | 'hunt';
 
 export interface PatrolMapInfo {
+  hunt?: HuntInfo;
   readonly position: Vector3Snapshot;
   readonly heading: number;
   readonly allies: readonly Vector3Snapshot[];
@@ -198,7 +206,7 @@ export interface SiegeBlip {
 export interface RoomPlayerStatus {
   readonly id: number;
   readonly name: string;
-  readonly mech: 'm1a4' | 'q07';
+  readonly mech: PlayerMechId;
   readonly hull: number;
   readonly down: boolean;
 }
@@ -218,6 +226,7 @@ export interface EngineEventMap {
   'loading:progress': LoadingProgressInfo;
   'stats:updated': EngineStats;
   'reticle:updated': ReticleTelemetry;
+  'combat:radar': RadarContact[];
   'camera:modeChanged': { mode: CameraMode };
   'pointerLock:changed': { locked: boolean };
   'physicsDebug:changed': { enabled: boolean };
@@ -229,6 +238,7 @@ export interface EngineEventMap {
   'combat:target': { target: CombatTargetInfo | null };
   'combat:sector': { sector: CombatSectorInfo | null };
   'battle:mode': { mode: BattleMode };
+  'hunt:changed': HuntInfo | null;
   'patrol:map': PatrolMapInfo;
   'patrol:toggleMap': undefined;
   'siege:changed': SiegeInfo | null;
@@ -236,5 +246,6 @@ export interface EngineEventMap {
   'siege:map': { blips: readonly SiegeBlip[] };
   'room:changed': CoopRoomState;
   'room:notice': { text: string };
+  'mech:changed': { mechId: PlayerMechId };
   'engine:error': EngineErrorInfo;
 }

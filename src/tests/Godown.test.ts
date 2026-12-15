@@ -2,7 +2,7 @@
 import { Scene, type Vector3 } from 'three';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
+import { TIDE_DEPLOYMENTS } from '@/game/entities/enemies/TideDeployment';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { ProxyMovementSystem } from '@/game/systems/movement/ProxyMovementSystem';
@@ -55,7 +55,7 @@ describe('Godown 07, where free roam begins', () => {
     for (let x = x0; x <= x1; x += 1.5)
       for (let z = z0; z <= z1; z += 1.5) expect(heightAt(x, z)).toBeCloseTo(0, 5);
     for (let z = GODOWN_SITE.hall; z <= z1; z += 2) expect(verge(x1, z)).toBeGreaterThan(1);
-    for (const { cfg } of LEGION_DEPLOYMENTS)
+    for (const { cfg } of TIDE_DEPLOYMENTS)
       for (const stop of cfg.patrolPoints ?? [cfg.spawn])
         for (const { x, z } of GODOWN_SPAWNS)
           expect(Math.hypot(stop.x - x, stop.z - z)).toBeGreaterThan(40);

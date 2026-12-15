@@ -1,6 +1,7 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
+import type { PlayerMovementSpec } from '@/game/entities/mech/PlayerMechCatalog';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import type { CableMode, GrappleSystem } from './GrappleSystem';
@@ -9,11 +10,16 @@ import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/uti
 export type MovementLocomotionState = 'idle' | 'walk' | 'run' | 'jump-windup' | 'airborne';
 export type JumpPhase = 'none' | 'windup' | 'launch' | 'apex' | 'descent';
 
-export function strideFrequency(speed: number, running: boolean): number {
+export function strideFrequency(
+  speed: number,
+  running: boolean,
+  walkMax: number = ENGINE_CONFIG.playerProxy.baseMoveSpeedMps,
+  boostMax: number = ENGINE_CONFIG.playerProxy.boostMoveSpeedMps,
+): number {
   const cfg = ENGINE_CONFIG.playerProxy;
   return running
-    ? cfg.runStrideFreqHz * clamp(speed / cfg.boostMoveSpeedMps, 0.65, 1.15)
-    : cfg.walkStrideFreqHz * clamp(speed / cfg.baseMoveSpeedMps, 0.4, 1.15);
+    ? cfg.runStrideFreqHz * clamp(speed / boostMax, 0.65, 1.15)
+    : cfg.walkStrideFreqHz * clamp(speed / walkMax, 0.4, 1.15);
 }
 
 /** Faster than this, letting go or reversing breaks the feet loose. */
@@ -29,6 +35,7 @@ export interface ProxyMovementCommand {
   readonly moveX: number;
   readonly moveY: number;
   readonly boostHeld: boolean;
+  readonly dash?: boolean;
   readonly jumpPressed: boolean;
   readonly cameraYawRad: number;
   /** Keeps the nose on this heading while the legs go wherever they are told. */
@@ -113,6 +120,8 @@ export class ProxyMovementSystem {
   private pendingJumpBoosted = false;
   private landingSquashMeters = 0;
   private gaitPhaseRad = 0;
+  /** Stride cadence glides between walk and run instead of jumping when boost is pressed. */
+  private strideHz = 0;
   private wasGrounded = true;
   private prevVelY = 0;
   private forwardAccel = 0;
@@ -122,12 +131,27 @@ export class ProxyMovementSystem {
   private skid = 0;
   private recoilSlide = 0;
   private readonly cableVelocity = new THREE.Vector3();
+  private tuning: PlayerMovementSpec = {
+    walkSpeedMps: ENGINE_CONFIG.playerProxy.baseMoveSpeedMps,
+    boostSpeedMps: ENGINE_CONFIG.playerProxy.boostMoveSpeedMps,
+    accelRate: ENGINE_CONFIG.playerProxy.accelerationRate,
+    boostAccelRate: ENGINE_CONFIG.playerProxy.boostAccelerationRate,
+    turnRateRadPerSec: ENGINE_CONFIG.playerProxy.turnRateRadPerSec,
+    jumpSpeedMps: ENGINE_CONFIG.playerProxy.jumpImpulseSpeedMps,
+    hoverHeight: ENGINE_CONFIG.playerProxy.chassisHoverHeight,
+  };
 
   constructor(
     physicsWorld: PhysicsWorld,
     private readonly grapples?: GrappleSystem,
+    profile?: PlayerMovementSpec,
   ) {
     this.physicsWorld = physicsWorld;
+    if (profile) this.setProfile(profile);
+  }
+
+  setProfile(profile: PlayerMovementSpec): void {
+    this.tuning = { ...profile };
   }
 
   reset(initialYaw = 0, initialGroundY = 0): void {
@@ -148,6 +172,7 @@ export class ProxyMovementSystem {
     this.pendingJumpBoosted = false;
     this.landingSquashMeters = 0;
     this.gaitPhaseRad = 0;
+    this.strideHz = 0;
     this.wasGrounded = true;
     this.prevVelY = 0;
     this.forwardAccel = 0;
@@ -189,7 +214,8 @@ export class ProxyMovementSystem {
     const pos = rigidBody.translation();
     const vel = rigidBody.linvel();
     const cfg = ENGINE_CONFIG.playerProxy;
-    const rideHeight = cfg.chassisHoverHeight;
+    const tuning = this.tuning;
+    const rideHeight = tuning.hoverHeight;
     // What the grapple cables were doing at the end of the last step.
     const cableHeld = this.grapples?.engaged ?? false;
     const towing = this.grapples?.towing ?? false;
@@ -377,7 +403,7 @@ export class ProxyMovementSystem {
 
     const prevHeading = this.currentHeadingRad;
     const turnRate =
-      cfg.turnRateRadPerSec *
+      tuning.turnRateRadPerSec *
       (preGrounded ? (this.skidding ? 1.75 : command.boostHeld ? 1.15 : 1) : 0.45);
     if (desiredHeadingRad !== null) {
       this.currentHeadingRad = dampAngleRadians(
@@ -391,12 +417,21 @@ export class ProxyMovementSystem {
       fixedDt > 0 ? wrapAngleRadians(this.currentHeadingRad - prevHeading) / fixedDt : 0;
     this.yawRateRadPerSec = damp(this.yawRateRadPerSec, instantYawRate, 12, fixedDt);
 
-    const maxSpeed = boosting ? cfg.boostMoveSpeedMps : cfg.baseMoveSpeedMps;
+    const maxSpeed = boosting
+      ? tuning.boostSpeedMps * (command.dash ? 1.9 : 1)
+      : tuning.walkSpeedMps;
 
     // Advance stride phase oscillator while translating on ground so physics surges lock to gait.
     if (preGrounded && rawPlanarSpeed > 0.35 && this.skid < 0.25) {
-      const freq = strideFrequency(rawPlanarSpeed, boosting);
-      this.gaitPhaseRad = (this.gaitPhaseRad + 2 * Math.PI * freq * fixedDt) % (2 * Math.PI);
+      const freq = strideFrequency(
+        rawPlanarSpeed,
+        boosting,
+        tuning.walkSpeedMps,
+        tuning.boostSpeedMps,
+      );
+      this.strideHz = this.strideHz > 0 ? damp(this.strideHz, freq, 7, fixedDt) : freq;
+      this.gaitPhaseRad =
+        (this.gaitPhaseRad + 2 * Math.PI * this.strideHz * fixedDt) % (2 * Math.PI);
     }
 
     // Each pair of legs gives its own shove, twice per stride.
@@ -413,7 +448,7 @@ export class ProxyMovementSystem {
     if (!preGrounded) {
       rate = hasMoveInput ? cfg.airControlAccelerationRate : 0.85;
     } else if (hasMoveInput) {
-      rate = boosting ? cfg.boostAccelerationRate : cfg.accelerationRate;
+      rate = boosting ? tuning.boostAccelRate : tuning.accelRate;
     } else {
       rate = cfg.decelerationRate;
     }
@@ -498,7 +533,7 @@ export class ProxyMovementSystem {
 
       if (this.jumpWindupTimer === 0) {
         const launchMult = this.pendingJumpBoosted ? cfg.boostJumpImpulseMultiplier : 1;
-        nextVelY = cfg.jumpImpulseSpeedMps * launchMult;
+        nextVelY = tuning.jumpSpeedMps * launchMult;
         if (this.pendingJumpBoosted) {
           this.currentVelX += fwdX * cfg.boostJumpForwardKickMps;
           this.currentVelZ += fwdZ * cfg.boostJumpForwardKickMps;

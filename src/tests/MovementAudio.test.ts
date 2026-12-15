@@ -177,10 +177,43 @@ describe('The battle around the pilot', () => {
     expect(playSpy).not.toHaveBeenCalled();
 
     // Pausing drops whatever is still on its way.
-    battle.legionShot({ x: -200, y: 0, z: 0 }, 1);
+    battle.tideShot({ x: -200, y: 0, z: 0 }, 1);
     battle.hush();
     battle.update(5);
     expect(playSpy).not.toHaveBeenCalled();
+    battle.dispose();
+    audio.dispose();
+  });
+
+  it('plays open rain outdoors, swaps cleanly under cover, and starts sheltered on resume', () => {
+    const audio = new AudioManager();
+    const playSpy = vi.spyOn(audio, 'play');
+    const stopSpy = vi.spyOn(audio, 'stop');
+    const battle = new BattleAudio(audio);
+
+    battle.setWeather(1, false);
+    battle.update(0.2);
+    expect(playSpy).toHaveBeenCalledWith('rain-loop', anything);
+    expect(playSpy).not.toHaveBeenCalledWith('rain-cover-loop', anything);
+
+    playSpy.mockClear();
+    stopSpy.mockClear();
+    battle.setWeather(1, true);
+    battle.update(1);
+    expect(playSpy).toHaveBeenCalledWith('rain-cover-loop', anything);
+    expect(stopSpy).toHaveBeenCalledWith('rain-loop', undefined);
+
+    stopSpy.mockClear();
+    battle.hush();
+    expect(stopSpy).toHaveBeenCalledWith('rain-cover-loop', undefined);
+
+    // Resuming while sheltered skips open rain and swells straight into the covered mix.
+    playSpy.mockClear();
+    battle.setWeather(1, true);
+    battle.update(0.2);
+    expect(playSpy).toHaveBeenCalledWith('rain-cover-loop', anything);
+    expect(playSpy).not.toHaveBeenCalledWith('rain-loop', anything);
+
     battle.dispose();
     audio.dispose();
   });

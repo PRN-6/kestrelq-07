@@ -353,47 +353,85 @@ export function SettingsPanel() {
           </div>
 
           {/* Camera, Controls & Audio */}
-          <div className="space-y-2.5">
-            <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
-              CAMERA &amp; AUDIO
+          <div className="space-y-4">
+            <div className="space-y-2.5">
+              <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
+                CAMERA &amp; CONTROLS
+              </div>
+
+              <TacticalSlider
+                label="Mouse Sensitivity"
+                value={settings.mouseSensitivity}
+                min={0.2}
+                max={2.5}
+                step={0.05}
+                onChange={(mouseSensitivity) => settings.updateSettings({ mouseSensitivity })}
+              />
+
+              <TacticalSlider
+                label="Field Of View"
+                value={settings.fov}
+                min={50}
+                max={90}
+                step={1}
+                formatValue={(v) => `${Math.round(v)} DEG`}
+                onChange={(fov) => settings.updateSettings({ fov })}
+              />
+
+              {toggleRow('Invert Look Y-Axis', settings.invertY, () =>
+                settings.updateSettings({ invertY: !settings.invertY }),
+              )}
             </div>
 
-            <TacticalSlider
-              label="Mouse Sensitivity"
-              value={settings.mouseSensitivity}
-              min={0.2}
-              max={2.5}
-              step={0.05}
-              onChange={(mouseSensitivity) => settings.updateSettings({ mouseSensitivity })}
-            />
+            <div className="space-y-2.5">
+              <div className="border-b border-[#252b27] pb-1 font-mono text-[11px] tracking-[0.15em] text-[#879974] uppercase">
+                AUDIO
+              </div>
 
-            <TacticalSlider
-              label="Field Of View"
-              value={settings.fov}
-              min={50}
-              max={90}
-              step={1}
-              formatValue={(v) => `${Math.round(v)} DEG`}
-              onChange={(fov) => settings.updateSettings({ fov })}
-            />
+              <TacticalSlider
+                label="Master Audio Gain"
+                value={settings.masterVolume ?? 0.8}
+                min={0}
+                max={1}
+                step={0.05}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(masterVolume) => settings.updateSettings({ masterVolume })}
+              />
 
-            {toggleRow('Invert Look Y-Axis', settings.invertY, () =>
-              settings.updateSettings({ invertY: !settings.invertY }),
-            )}
+              <TacticalSlider
+                label="Combat & Mech SFX"
+                value={settings.sfxVolume ?? 0.85}
+                min={0}
+                max={1}
+                step={0.05}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(sfxVolume) => settings.updateSettings({ sfxVolume })}
+              />
 
-            <TacticalSlider
-              label="Master Audio Gain"
-              value={settings.masterVolume}
-              min={0}
-              max={1}
-              step={0.05}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(masterVolume) => settings.updateSettings({ masterVolume })}
-            />
+              <TacticalSlider
+                label="Rain & Valley Ambience"
+                value={settings.ambienceVolume ?? 0.6}
+                min={0}
+                max={1}
+                step={0.05}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(ambienceVolume) => settings.updateSettings({ ambienceVolume })}
+              />
 
-            {toggleRow('Audio Output Mute', settings.muted, () =>
-              settings.updateSettings({ muted: !settings.muted }),
-            )}
+              <TacticalSlider
+                label="HUD & Alert Volume"
+                value={settings.uiVolume ?? 0.75}
+                min={0}
+                max={1}
+                step={0.05}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(uiVolume) => settings.updateSettings({ uiVolume })}
+              />
+
+              {toggleRow('Audio Output Mute', settings.muted, () =>
+                settings.updateSettings({ muted: !settings.muted }),
+              )}
+            </div>
           </div>
         </div>
 

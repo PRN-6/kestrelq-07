@@ -2,7 +2,7 @@
   "name": "project-86-mech-combat",
   "private": true,
   "version": "0.1.0",
-  "description": "Phase 01 Foundation — Browser-based 3D quadrupedal mech combat game inspired by 86: Eighty-Six",
+  "description": "Kestrel — Browser-based 3D quadrupedal mech combat game inspired by 86: Eighty-Six",
   "type": "module",
   "scripts": {
     "dev": "vite",

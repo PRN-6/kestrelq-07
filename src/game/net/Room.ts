@@ -23,7 +23,7 @@ export interface RoomEvents {
 const ROOM_ONLY = new Set<Message['t']>(['hello', 'welcome', 'players', 'refused', 'bye']);
 /** Only the host decides about the battle itself. */
 const HOST_ONLY = new Set<Message['t']>([
-  ...(['start', 'reset', 'legion', 'pulse', 'hit', 'hurt', 'siege', 'shell'] as const),
+  ...(['start', 'reset', 'tide', 'pulse', 'hit', 'hurt', 'siege', 'shell', 'hunt'] as const),
 ]);
 
 /**

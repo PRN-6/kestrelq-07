@@ -1,0 +1,217 @@
+.hunt-tracker,
+.hunt-console form {
+  --signal: var(--gold);
+  background: linear-gradient(110deg, #07131cf5, #0b1b24e6);
+  border: 1px solid #aec7d238;
+  border-top: 2px solid var(--signal);
+  box-shadow: 0 8px 28px #01091255;
+  font-size: clamp(11px, 0.88vw, 15px);
+  line-height: 1.35;
+  padding: 0.82em 1.25em;
+}
+.hunt-tracker {
+  position: absolute;
+  top: clamp(16px, 3vh, 42px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(44vw, 35em);
+  text-align: center;
+  display: grid;
+  gap: 0.5em;
+}
+.hunt-tracker[data-active='true'],
+.hunt-console form {
+  --signal: #ff9473;
+}
+@media (min-width: 1000px) {
+  .hunt-tracker[data-active='true'] {
+    left: var(--edge);
+    top: max(124px, 17vh);
+    width: min(32vw, 32em);
+    transform: none;
+    text-align: left;
+  }
+}
+@media (max-width: 999px) {
+  .hunt-tracker {
+    top: max(76px, 11vh);
+  }
+}
+.flight-hud:has(.patrol-chart) .hunt-tracker,
+.flight-hud:has(.hunt-console) .hunt-tracker {
+  display: none;
+}
+.hunt-tracker header,
+.hunt-console header,
+.hunt-console footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+}
+.hunt-tracker header b,
+.hunt-console header b {
+  letter-spacing: 0.14em;
+  color: var(--signal);
+}
+.hunt-tracker strong,
+.hunt-console strong {
+  color: var(--signal);
+  font:
+    bold 1.25em ui-monospace,
+    monospace;
+}
+.hunt-tracker b,
+.hunt-console label b,
+.hunt-tracker kbd {
+  color: var(--mint);
+}
+.hunt-tracker small,
+.hunt-console p {
+  color: #d5e2e9;
+  text-transform: none;
+  letter-spacing: 0.018em;
+  font-size: 1.08em;
+}
+.hunt-meter {
+  height: 3px;
+  background: #d8ebff30;
+}
+.hunt-meter i {
+  display: block;
+  background: var(--signal);
+  height: 100%;
+}
+.hunt-tracker button,
+.hunt-console button {
+  pointer-events: auto;
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  border: 1px solid #c8ffed55;
+  padding: 0.55em;
+  background: #123338;
+  color: white;
+}
+.hunt-tracker kbd {
+  background: #224142;
+  padding: 0.08em 0.5em;
+  border: 1px solid #92ecda66;
+}
+.hunt-tracker button:hover,
+.hunt-console button:hover {
+  border-color: var(--mint);
+}
+.hunt-console {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  background: #030a1399;
+}
+.hunt-console form {
+  width: min(92vw, 390px);
+  font-size: 14px;
+  padding: 1.6em;
+}
+.hunt-console h2 {
+  font-size: 1.7em;
+  letter-spacing: 0.04em;
+  margin: 0.8em 0 0.3em;
+}
+.hunt-console section {
+  display: flex;
+  gap: 1em;
+  margin: 1.5em 0;
+}
+.hunt-console label {
+  min-width: 0;
+}
+.hunt-console input {
+  display: block;
+  margin-top: 0.5em;
+  background: #071116;
+  color: white;
+  font: bold 1.8em monospace;
+  letter-spacing: 0.18em;
+  width: 100%;
+  text-align: center;
+  padding: 0.4em;
+  border: 1px solid #52717b;
+}
+.hunt-console input:focus {
+  outline: 1px solid var(--mint);
+}
+.hunt-console [role='alert'] {
+  color: var(--signal);
+  margin-bottom: 1em;
+}
+.hunt-console button {
+  flex: 1;
+  font-size: 0.85em;
+  padding: 1em 0.4em;
+}
+.hunt-console button[type='submit'] {
+  color: #0d1d1f;
+  background: var(--gold);
+  font-weight: bold;
+}
+.hunt-alert,
+.hunt-ending strong {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.8em 1.8em;
+  background: #330d0be6;
+  border-block: 1px solid #ff7149;
+  color: #ffb39e;
+  text-align: center;
+  letter-spacing: 0.16em;
+  font-weight: 700;
+}
+.flight-hud:has(.hunt-ending) > :not(.hunt-ending) {
+  display: none;
+}
+.hunt-ending,
+.hunt-ending > div {
+  position: absolute;
+  inset: 0;
+}
+.hunt-ending {
+  border-block: 7vh solid #04090c;
+}
+.hunt-ending > div {
+  background: #fff2c4;
+}
+.hunt-ending strong {
+  top: 4%;
+}
+.hunt-ending[data-strike='true'] strong {
+  background: #09222bea;
+  color: var(--mint);
+  border-color: var(--mint);
+}
+@media (max-width: 800px) {
+  .hunt-tracker {
+    width: min(54vw, 370px);
+    font-size: 10px;
+    padding: 0.55em;
+  }
+  .hunt-alert {
+    top: 31%;
+    width: 80%;
+    font-size: 11px;
+  }
+}
+@media (max-width: 560px) {
+  .hunt-tracker {
+    top: max(76px, 11vh);
+    width: 78vw;
+  }
+  .hunt-alert {
+    top: 36%;
+  }
+}

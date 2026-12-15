@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { AssetManager } from '@/game/core/AssetManager';
 import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import { LEGION_CATALOG } from '@/game/entities/enemies/LegionCatalog';
-import { KestrelModels, M1A4_URLS } from '@/game/entities/mech/KestrelRig';
+import { TIDE_CATALOG } from '@/game/entities/enemies/TideCatalog';
+import { KestrelModels, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { RemotePilot } from '@/game/net/RemotePilot';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
@@ -21,7 +21,7 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
     physics.createStaticGround(140, 140, 2, 0);
     const scene = new THREE.Scene();
     const assets = new AssetManager();
-    const model = await parseKestrel(M1A4_URLS[0]!);
+    const model = await parseKestrel(KESTREL_URLS[0]!);
     const fallback = new KestrelModels([
       new (await import('@/game/entities/mech/KestrelRig')).KestrelRig(model.scene.clone()),
     ]);
@@ -88,13 +88,13 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
     engagement.incoming.setLocalBodyHandle(hostBody.handle);
     engagement.incoming.setRemoteHitResolver((handle) => (remote.ownsBody(handle) ? 1 : null));
 
-    const spec = LEGION_CATALOG.ameise;
+    const spec = TIDE_CATALOG.wisp;
     const hostUnit = new EnemyUnit(
       scene,
       physics,
       (await parseKestrel(spec.url)).scene,
       {
-        instanceId: 'ameise-coop',
+        instanceId: 'wisp-coop',
         spec,
         spawn: { x: 0, y: 0, z: 0 },
         initialYawRad: Math.PI,
@@ -165,7 +165,7 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
   }, 30000);
 
   it('syncs host damage/kills to guest kinematic units and rejects stale snapshot resurrection', async () => {
-    const spec = LEGION_CATALOG.ameise;
+    const spec = TIDE_CATALOG.wisp;
 
     // Host world
     const hostPhysics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
@@ -189,7 +189,7 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
       hostScene,
       hostPhysics,
       (await parseKestrel(spec.url)).scene,
-      { instanceId: 'ameise-host', spec, spawn: { x: 0, y: 0, z: -20 } },
+      { instanceId: 'wisp-host', spec, spawn: { x: 0, y: 0, z: -20 } },
       () => ({ x: 0, y: 1, z: 20 }),
     );
     hostEngagement.register(hostUnit);
@@ -211,7 +211,7 @@ describe('Co-op combat, enemy targeting, authority & non-freezing respawns', () 
       guestScene,
       guestPhysics,
       (await parseKestrel(spec.url)).scene,
-      { instanceId: 'ameise-guest', spec, spawn: { x: 0, y: 0, z: -20 } },
+      { instanceId: 'wisp-guest', spec, spawn: { x: 0, y: 0, z: -20 } },
       () => null,
     );
     guestUnit.setRemoteControlled(true);

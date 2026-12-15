@@ -4,10 +4,10 @@ import * as THREE from 'three';
 import type { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
 import { FieldBattery } from '@/game/siege/FieldBattery';
 import { FORTRESS_PARTS, PILOT_SPAWNS } from '@/game/siege/FortressPlan';
-import { gapToPart } from '@/game/siege/LegionCommand';
+import { gapToPart } from '@/game/siege/TideCommand';
 import { NavGrid } from '@/game/siege/NavGrid';
 import { SIEGE_RESERVES, staging, WAVES } from '@/game/siege/SiegePlan';
-import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
+import { TIDE_DEPLOYMENTS } from '@/game/entities/enemies/TideDeployment';
 import { MAX_PLAYERS } from '@/game/net/messages';
 import { siegeField } from './siegeField';
 
@@ -18,7 +18,7 @@ describe('Siege of Strongpoint Vesper', () => {
     const nav = new NavGrid(field.physics);
     for (const spawn of PILOT_SPAWNS) expect(nav.isOpen(spawn.x, spawn.z)).toBe(true);
     for (const lane of ['north', 'west', 'east'] as const) {
-      const start = staging(lane, 'lowe');
+      const start = staging(lane, 'halberd');
       const from = nav.nearest(start.x, start.z);
       const path = nav.path(from, { x: 5, z: 101 });
       expect(Math.hypot(path.at(-1)!.x - 5, path.at(-1)!.z - 101), lane).toBeLessThan(5);
@@ -37,7 +37,7 @@ describe('Siege of Strongpoint Vesper', () => {
   }, 60_000);
 
   it('has enough machines for every wave, even with a full squad', () => {
-    const pool = [...LEGION_DEPLOYMENTS.map(({ unit }) => unit), ...SIEGE_RESERVES];
+    const pool = [...TIDE_DEPLOYMENTS.map(({ unit }) => unit), ...SIEGE_RESERVES];
     for (const { name, squads } of WAVES)
       for (const kind of new Set(squads.map(({ unit }) => unit))) {
         const solo = squads
@@ -79,7 +79,7 @@ describe('Siege of Strongpoint Vesper', () => {
     field.dispose();
   }, 120_000);
 
-  it('shells a Juggernaut that stands still, and mines blow up beside it', async () => {
+  it('shells a Juggernaut that stands still, and Fuse sappers blow up beside it', async () => {
     const field = await siegeField({ pilot: true });
     const { siege, pilot, units } = field;
     pilot.position.set(-6, 1.4, 62);
@@ -96,7 +96,7 @@ describe('Siege of Strongpoint Vesper', () => {
       expect(from.distanceTo(to)).toBeGreaterThan(40);
       expect(seconds).toBeGreaterThan(3);
     }
-    expect(units.filter(({ spec, isDestroyed }) => spec.id === 'mine' && isDestroyed)).not.toEqual(
+    expect(units.filter(({ spec, isDestroyed }) => spec.id === 'fuse' && isDestroyed)).not.toEqual(
       [],
     );
     field.dispose();
@@ -143,23 +143,33 @@ describe('Siege of Strongpoint Vesper', () => {
         position: { x: 0, y: 0, z },
         awarenessState: 'patrol',
       }) as unknown as EnemyUnit & { awarenessState: string };
-    const scout = unit('ameise', -30);
-    const guns = [unit('skorpion', -20), unit('skorpion', -120), unit('skorpion', -400)];
+    const scout = unit('wisp', -30);
+    const guns = [unit('squall', -20), unit('squall', -120), unit('squall', -400)];
     const pilot = { seat: 0, position: new THREE.Vector3(), velocity: new THREE.Vector3() };
     const battery = new FieldBattery();
     const fired: EnemyUnit[] = [];
     const run = (seconds: number) => {
-      for (let t = 0; t < seconds; t += 0.1)
-        battery.step(0.1, [scout, ...guns], [{ ...pilot, aim: null }], (gun) => fired.push(gun));
+      for (let i = 0; i < Math.round(seconds * 60); i++)
+        battery.step(1 / 60, [scout, ...guns], [{ ...pilot, aim: null }], (gun) => fired.push(gun));
     };
     run(30);
     expect(fired).toEqual([]);
     scout.awarenessState = 'tracking';
     run(2);
     expect(fired).toEqual([]);
+    run(0.5);
+    expect(fired).toEqual([guns[1]]);
+    run(0.4);
+    expect(fired).toEqual([guns[1], guns[1], guns[1]]);
+    run(10);
+    expect(fired).toHaveLength(3);
+    run(1);
+    expect(fired).toHaveLength(4);
+    scout.awarenessState = 'search';
+    run(0.15);
+    scout.awarenessState = 'tracking';
     run(4);
-    // Two shells from the gun in range: not the one nearby, nor the one over the hills.
-    expect(fired).toEqual([guns[1], guns[1]]);
+    expect(fired).toHaveLength(4);
   });
 
   it('keeps its parts apart, so gates and walls never share a spot', () => {

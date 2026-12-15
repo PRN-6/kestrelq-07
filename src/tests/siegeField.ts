@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
 import {
-  LEGION_CATALOG,
-  LEGION_UNIT_IDS,
-  type LegionUnitId,
-} from '@/game/entities/enemies/LegionCatalog';
-import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
+  TIDE_CATALOG,
+  TIDE_UNIT_IDS,
+  type TideUnitId,
+} from '@/game/entities/enemies/TideCatalog';
+import { TIDE_DEPLOYMENTS } from '@/game/entities/enemies/TideDeployment';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
-import type { PilotView } from '@/game/siege/LegionCommand';
+import type { PilotView } from '@/game/siege/TideCommand';
 import { SiegeBattle, type SiegeHooks } from '@/game/siege/SiegeBattle';
 import { SIEGE_RESERVES } from '@/game/siege/SiegePlan';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
@@ -21,7 +21,7 @@ import { parseKestrel } from './parseKestrel';
 
 const DT = 1 / 60;
 
-/** The real valley, fortress and Legion pool, without a renderer or a player. */
+/** The real valley, fortress and Tide pool, without a renderer or a player. */
 export async function siegeField(options: { pilot?: boolean } = {}) {
   const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
   const scene = new THREE.Scene();
@@ -44,10 +44,10 @@ export async function siegeField(options: { pilot?: boolean } = {}) {
   artillery.onImpact = (impact) => engagement.resolveImpact(impact);
   artillery.bullets.onImpact = (impact) => engagement.resolveBullet(impact);
 
-  const models = {} as Record<LegionUnitId, THREE.Group>;
-  for (const id of LEGION_UNIT_IDS) models[id] = (await parseKestrel(LEGION_CATALOG[id].url)).scene;
+  const models = {} as Record<TideUnitId, THREE.Group>;
+  for (const id of TIDE_UNIT_IDS) models[id] = (await parseKestrel(TIDE_CATALOG[id].url)).scene;
   const roster = [
-    ...LEGION_DEPLOYMENTS,
+    ...TIDE_DEPLOYMENTS,
     ...SIEGE_RESERVES.map((unit, i) => ({
       ...{ unit, threat: 'standard' as const, area: 'Reserve' },
       cfg: { instanceId: `reserve-${i}`, spawn: { x: 8, y: 0, z: -60 - i * 6 } },
@@ -58,7 +58,7 @@ export async function siegeField(options: { pilot?: boolean } = {}) {
       scene,
       physics,
       models[unit].clone(),
-      { ...cfg, spec: LEGION_CATALOG[unit], threat, area },
+      { ...cfg, spec: TIDE_CATALOG[unit], threat, area },
       () => null,
     );
     engagement.register(entity);

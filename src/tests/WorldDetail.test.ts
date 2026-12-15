@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { LegionDetail } from '@/game/entities/enemies/LegionDetail';
+import { TideDetail } from '@/game/entities/enemies/TideDetail';
 import { SUN_OFFSET } from '@/game/rendering/atmosphereChunks';
 import { DISTANT_LAYER } from '@/game/rendering/detailLevels';
 import { paintCanopyShade } from '@/game/world/environments/CanopyShade';
@@ -29,7 +29,7 @@ describe('distant machines', () => {
   it('drop parts too small to see and stay out of puddle mirrors', async () => {
     const hull = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
     const bolt = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1));
-    const detail = new LegionDetail([hull, bolt]);
+    const detail = new TideDetail([hull, bolt]);
     await detail.prepare();
 
     detail.view(10);

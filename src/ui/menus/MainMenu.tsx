@@ -12,10 +12,10 @@ export function MainMenu() {
       <div className="w-full max-w-md space-y-5">
         <div className="border-l-2 border-[#d4942a] pl-4">
           <div className="font-mono text-[11px] tracking-[0.26em] text-[#879974] uppercase">
-            EIGHTY-SIX // QUADRUPEDAL COMBAT FOUNDATION
+            KESTREL // QUADRUPEDAL COMBAT FOUNDATION
           </div>
           <h1 className="mt-1 font-mono text-3xl font-bold tracking-[0.12em] text-[#e6e4dc] uppercase">
-            PROJECT 86
+            KESTREL
           </h1>
           <p className="mt-1.5 font-mono text-xs text-[#7f8078]">
             PHASE 01 — ENGINEERING SANDBOX &amp; CORE ENGINE HARNESS

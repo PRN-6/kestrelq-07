@@ -3,7 +3,7 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
-import { patrolClearance } from '@/game/entities/enemies/LegionDeployment';
+import { patrolClearance } from '@/game/entities/enemies/TideDeployment';
 import {
   BRIDGE_Z,
   HALF,
@@ -112,7 +112,7 @@ const RESERVED_PADS: ReadonlyArray<readonly [number, number, number]> = [
   [33, -28, 3.8],
   [-65, 6, 3.8],
   [24, 71, 3.8],
-  // Legion squadron initial spawns
+  // Tide squadron initial spawns
   [-11, -18, 3.4],
   [11, -20, 3.4],
   [-4.5, -14, 2.8],

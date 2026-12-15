@@ -7,7 +7,9 @@ import type { ReticleTelemetry } from '@/types/engine';
 import { CombatReadout, DefenseReadout } from '@/ui/hud/CombatReadout';
 import { SiegeHud } from '@/ui/hud/SiegeHud';
 import { PatrolMap } from '@/ui/hud/PatrolMap';
+import { HuntHud } from './HuntHud';
 import { WeaponReadout } from '@/ui/hud/WeaponReadout';
+import { ScopeOverlay } from './MechReadout';
 import './SandboxHud.css';
 
 export function SandboxHud() {
@@ -16,6 +18,8 @@ export function SandboxHud() {
   const room = useGameStore((s) => s.room);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const [thermal, setThermal] = useState(false);
 
   const reticleFrameRef = useRef<HTMLDivElement>(null);
   const adsCornersRef = useRef<HTMLDivElement>(null);
@@ -31,13 +35,16 @@ export function SandboxHud() {
     }
 
     const syncReticle = (r: ReticleTelemetry) => {
+      setZoom(r.scopeZoom);
+      setThermal(r.thermal);
       if (reticleFrameRef.current) {
+        reticleFrameRef.current.hidden = !!r.scopeZoom;
         const kick = r.weapon === 'minigun' ? r.heat * 0.4 : (1 - r.cannonReadyRatio) * 0.22;
         const kickScale = kick > 0.003 ? 1 + kick : r.aiming ? 0.84 : 1;
         reticleFrameRef.current.style.transform = `translate3d(-50%, -50%, 0) scale(${kickScale.toFixed(3)})`;
       }
       if (adsCornersRef.current) {
-        adsCornersRef.current.style.opacity = r.aiming ? '1' : '0';
+        adsCornersRef.current.style.opacity = r.aiming && !r.scopeZoom ? '1' : '0';
         adsCornersRef.current.style.transform = r.aiming
           ? 'translate3d(-50%, -50%, 0) scale(1)'
           : 'translate3d(-50%, -50%, 0) scale(1.14)';
@@ -65,7 +72,7 @@ export function SandboxHud() {
         rangeTextRef.current.textContent = r.rangeMeters !== null ? `${r.rangeMeters} M` : '--- M';
       }
       if (adsTagRef.current) {
-        adsTagRef.current.style.display = r.aiming ? 'inline' : 'none';
+        adsTagRef.current.style.display = r.aiming && !r.scopeZoom ? 'inline' : 'none';
       }
       if (elevWarnRef.current) {
         elevWarnRef.current.style.display = r.outOfElevationLimits ? 'inline' : 'none';
@@ -102,6 +109,7 @@ export function SandboxHud() {
       className="flight-hud pointer-events-none fixed inset-0 z-20 select-none"
       data-camera={cameraMode}
     >
+      {zoom > 0 && cameraMode !== 'debug-orbit' && <ScopeOverlay zoom={zoom} thermal={thermal} />}
       <div className="hud-top-right">
         <div className="hud-actions">
           {room.active && room.code && (
@@ -316,7 +324,8 @@ export function SandboxHud() {
       {engine && <DefenseReadout engine={engine} />}
       {engine && <WeaponReadout engine={engine} />}
       {engine && <SiegeHud engine={engine} />}
-      {engine?.battleMode === 'patrol' && <PatrolMap engine={engine} />}
+      {engine && engine.battleMode !== 'siege' && <PatrolMap engine={engine} />}
+      {engine?.battleMode === 'hunt' && <HuntHud engine={engine} />}
       {notice && (
         <div role="status" className="hud-notice">
           {notice}

@@ -1,19 +1,19 @@
 import type { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
+import type { TideUnitId } from '@/game/entities/enemies/TideCatalog';
 import type { SiegeInfo, SiegeNotice, SiegePhase } from '@/types/engine';
 import type { Fortress } from './Fortress';
 import {
   facingFortress,
   gapToPart,
   type Lane,
-  type LegionCommand,
+  type TideCommand,
   type PilotView,
-} from './LegionCommand';
+} from './TideCommand';
 import type { NavGrid, Spot } from './NavGrid';
 import { LULL_SECONDS, MAX_FIELDED, PREPARE_SECONDS, staging, WAVES } from './SiegePlan';
 
 const OUTRO_SECONDS = 5;
-/** Skorpions without an army in front of them give up after this long. */
+/** Squalls without an army in front of them give up after this long. */
 const BATTERY_PATIENCE = 50;
 const WRECKS_KEPT = 8;
 const REPAIR_SHARE = 0.3;
@@ -37,7 +37,7 @@ export interface DirectorHooks {
 }
 
 interface Arrival {
-  readonly unit: LegionUnitId;
+  readonly unit: TideUnitId;
   readonly lane: Lane;
   readonly at: number;
   readonly place: Spot;
@@ -63,7 +63,7 @@ export class SiegeDirector {
     private readonly units: readonly EnemyUnit[],
     private readonly fortress: Fortress,
     private readonly nav: NavGrid,
-    private readonly command: LegionCommand,
+    private readonly command: TideCommand,
     private readonly hooks: DirectorHooks,
   ) {}
 
@@ -95,7 +95,7 @@ export class SiegeDirector {
     this.briefed = true;
     this.hooks.onNotice({
       title: 'Hold Strongpoint Vesper',
-      text: 'The Legion is massing in the north. Keep the command bunker standing.',
+      text: 'The Tide is massing in the north. Keep the command bunker standing.',
       tone: 'info',
     });
   }
@@ -220,7 +220,7 @@ export class SiegeDirector {
       },
       won: {
         title: 'The line held',
-        text: 'The Legion is pulling back from the valley.',
+        text: 'The Tide is pulling back from the valley.',
         tone: 'success',
       },
       lost: {
@@ -248,7 +248,7 @@ export class SiegeDirector {
   }
 
   /** Reserves first, then the oldest wreck. Elite machines come in late waves. */
-  private pick(kind: LegionUnitId): EnemyUnit | undefined {
+  private pick(kind: TideUnitId): EnemyUnit | undefined {
     const wanted = this.wave >= WAVES.length - 1 ? 'hard' : 'standard';
     const rank = (unit: EnemyUnit) =>
       (unit.stationed ? 1000 - unit.wreckAgeSec : 0) + (unit.threat === wanted ? 0 : 1);
@@ -267,7 +267,7 @@ export class SiegeDirector {
 
   private sendBatteryHome(dt: number, pilots: readonly PilotView[]): void {
     const left = [...this.fielded.keys()].filter((unit) => unit.active);
-    const alone = !this.queue.length && left.every((unit) => unit.spec.id === 'skorpion');
+    const alone = !this.queue.length && left.every((unit) => unit.spec.id === 'squall');
     this.batteryAlone = alone && left.length ? this.batteryAlone + dt : 0;
     if (this.batteryAlone < BATTERY_PATIENCE) return;
     for (const unit of left) {

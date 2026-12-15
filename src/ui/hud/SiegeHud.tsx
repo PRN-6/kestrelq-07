@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { GameEngine } from '@/game/core/GameEngine';
-import { SHELL_BLAST_METRES } from '@/game/siege/LegionBarrage';
+import { SHELL_BLAST_METRES } from '@/game/siege/TideBarrage';
 import { FORTRESS_PARTS } from '@/game/siege/FortressPlan';
 import { crossZ, roadX } from '@/game/world/terrain/Valley';
 import type { SiegeBlip, SiegeInfo, SiegeNotice } from '@/types/engine';

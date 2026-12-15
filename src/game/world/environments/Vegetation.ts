@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { patrolClearance } from '@/game/entities/enemies/LegionDeployment';
+import { patrolClearance } from '@/game/entities/enemies/TideDeployment';
 import { DISTANT_LAYER } from '@/game/rendering/detailLevels';
 import {
   BRIDGE_Z,

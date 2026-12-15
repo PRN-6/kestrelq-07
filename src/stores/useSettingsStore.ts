@@ -13,6 +13,7 @@ export interface SettingsStoreState extends EngineSettingsPayload {
 const DEFAULT_SETTINGS: EngineSettingsPayload = {
   timeOfDay: 'day',
   weather: 'clear',
+  mechId: 'q07',
   gpuPreference: 'high-performance',
   qualityPreset: 'high',
   resolutionScale: QUALITY_PRESETS.high.resolutionScale,

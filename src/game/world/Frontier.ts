@@ -1,4 +1,4 @@
-import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
+import type { TideUnitId } from '@/game/entities/enemies/TideCatalog';
 
 /** The east road passes between the two halves of the city. Coordinates in metres. */
 export const CITY = { name: 'Eastgate City', x: 360, z: 39, block: 48, blocks: 8 } as const;
@@ -9,20 +9,20 @@ export function cityDistance(x: number, z: number) {
 
 /** Shared survey points for grading the ground, placing structures and drawing the map. */
 export const DISTRICTS = [
-  { kind: 'array', name: 'Frostline Array', x: -94, z: -921, guards: ['ameise', 'skorpion'] },
-  { kind: 'quarry', name: 'Crown Quarry', x: 784, z: -784, guards: ['lowe', 'grauwolf'] },
-  { kind: 'freight', name: 'Meridian Terminal', x: 921, z: -66, guards: ['grauwolf', 'phonix'] },
-  { kind: 'plant', name: 'Cinder Works', x: 798, z: 798, guards: ['dinosauria', 'skorpion'] },
-  { kind: 'wind', name: 'Southwind Farm', x: 94, z: 905, guards: ['ameise', 'grauwolf'] },
-  { kind: 'estate', name: 'Ashfall Estate', x: -808, z: 808, guards: ['phonix', 'lowe'] },
-  { kind: 'power', name: 'Amber Exchange', x: -921, z: 134, guards: ['lowe', 'ameise'] },
-  { kind: 'observatory', name: 'Cloudwatch', x: -795, z: -795, guards: ['phonix', 'dinosauria'] },
+  { kind: 'array', name: 'Frostline Array', x: -94, z: -921, guards: ['wisp', 'squall'] },
+  { kind: 'quarry', name: 'Crown Quarry', x: 784, z: -784, guards: ['halberd', 'maul'] },
+  { kind: 'freight', name: 'Meridian Terminal', x: 921, z: -66, guards: ['maul', 'stiletto'] },
+  { kind: 'plant', name: 'Cinder Works', x: 798, z: 798, guards: ['colossus', 'squall'] },
+  { kind: 'wind', name: 'Southwind Farm', x: 94, z: 905, guards: ['wisp', 'maul'] },
+  { kind: 'estate', name: 'Ashfall Estate', x: -808, z: 808, guards: ['stiletto', 'halberd'] },
+  { kind: 'power', name: 'Amber Exchange', x: -921, z: 134, guards: ['halberd', 'wisp'] },
+  { kind: 'observatory', name: 'Cloudwatch', x: -795, z: -795, guards: ['stiletto', 'colossus'] },
 ] as const satisfies readonly {
   kind: string;
   name: string;
   x: number;
   z: number;
-  guards: readonly [LegionUnitId, LegionUnitId];
+  guards: readonly [TideUnitId, TideUnitId];
 }[];
 
 export const SERVICE_STOPS = [

@@ -1,6 +1,6 @@
 # Project 86 — Mechanical Asset Pipeline & Blender Export Conventions
 
-This document defines the exact structural, scale, naming, material, and compression standards required before importing Blender-generated mechanical combat vehicles (quadrupedal Feldreß-inspired mechs, autonomous enemy drones, and battlefield props) into `AssetManager`.
+This document defines the exact structural, scale, naming, material, and compression standards required before importing Blender-generated mechanical combat vehicles (quadrupedal walker mechs, autonomous enemy drones, and battlefield props) into `AssetManager`.
 
 ## 1. Scale & Coordinate Orientation
 

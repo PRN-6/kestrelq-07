@@ -10,16 +10,17 @@ import { heightAt } from '@/game/world/terrain/Valley';
 import type { SiegeBlip, SiegeInfo, SiegeNotice } from '@/types/engine';
 import type { Fortress, FortressPart } from './Fortress';
 import { FORTRESS_CENTRE, REPAIR_PAD } from './FortressPlan';
-import { gapToPart, LegionCommand, type PilotView } from './LegionCommand';
-import { LegionBarrage, SHELL_BLAST_METRES } from './LegionBarrage';
+import { gapToPart, TideCommand, type PilotView } from './TideCommand';
+import { TideBarrage, SHELL_BLAST_METRES } from './TideBarrage';
 import { NavGrid } from './NavGrid';
 import { SiegeDirector, type SiegeSnapshot } from './SiegeDirector';
 import { TowerGuns } from './TowerGuns';
 
 /** Pulses are tuned against a Juggernaut. Walls need heavier numbers. */
 const STRUCTURE_FACTOR = 4.2;
-const SHELL_STRUCTURE_DAMAGE = 58;
-const SHELL_PILOT_DAMAGE = 30;
+// Divide the former heavy impacts across a faster ripple of smaller rockets.
+const SHELL_STRUCTURE_DAMAGE = 44;
+const SHELL_PILOT_DAMAGE = 22;
 const MINE_BLAST_METRES = 6;
 const MINE_PILOT_DAMAGE = 24;
 const MINE_STRUCTURE_DAMAGE = 130;
@@ -64,14 +65,14 @@ export interface Squad {
 
 /**
  * Everything that only happens while the fortress is under siege. The
- * artillery is the exception: Skorpions in the valley use it as well.
+ * artillery is the exception: Squalls in the valley use it as well.
  */
 export class SiegeBattle {
   active = false;
-  readonly barrage: LegionBarrage;
+  readonly barrage: TideBarrage;
   private readonly towers: TowerGuns;
   private nav: NavGrid | null = null;
-  private command: LegionCommand | null = null;
+  private command: TideCommand | null = null;
   private director: SiegeDirector | null = null;
   private squad: Squad = { pilots: [], self: null, size: 1 };
   private follower = false;
@@ -91,7 +92,7 @@ export class SiegeBattle {
     private readonly hooks: SiegeHooks,
   ) {
     const { scene, physics, fortress, bullets, smoke, audio } = world;
-    this.barrage = new LegionBarrage(
+    this.barrage = new TideBarrage(
       scene,
       {
         onLand: (at) => this.land(at),
@@ -130,7 +131,7 @@ export class SiegeBattle {
     if (!this.director) {
       const { physics, fortress, units } = this.world;
       this.nav = new NavGrid(physics);
-      this.command = new LegionCommand(physics, this.nav, fortress, {
+      this.command = new TideCommand(physics, this.nav, fortress, {
         bombard: (unit, at) => this.bombard(unit, at),
         detonate: (unit) => this.detonate(unit),
       });
@@ -202,7 +203,7 @@ export class SiegeBattle {
     if (this.active && this.follower) this.director?.apply(state);
   }
 
-  /** A Legion gun hit something solid, which may be the fortress. */
+  /** A Tide gun hit something solid, which may be the fortress. */
   structureHit(bodyHandle: number, damage: number, at: THREE.Vector3): void {
     const part = this.world.fortress.partOfBody(bodyHandle);
     if (!part) return;
@@ -211,9 +212,9 @@ export class SiegeBattle {
       this.world.fortress.damage(part, damage * STRUCTURE_FACTOR);
   }
 
-  /** Puts one shell in the air from a Skorpion's gun. */
+  /** Puts one shell in the air from a Squall's gun. */
   bombard(unit: EnemyUnit, to: THREE.Vector3): void {
-    const from = unit.getMuzzlePosition(new THREE.Vector3());
+    const from = unit.rig.nextRocketOrigin(new THREE.Vector3());
     const seconds = this.barrage.launch(from, to);
     if (!seconds) return;
     this.showLaunch(from, to);
@@ -234,8 +235,8 @@ export class SiegeBattle {
   private showLaunch(from: THREE.Vector3, to: THREE.Vector3): void {
     const { effects, audio } = this.world;
     const up = this.point.subVectors(to, from).setY(0).normalize().setY(1.1).normalize();
-    effects.legionMuzzle(from, up, 1);
-    audio?.skorpionLaunch(from);
+    effects.tideMuzzle(from, up, 0.45);
+    audio?.squallLaunch(from);
   }
 
   private land(at: THREE.Vector3): void {
@@ -296,7 +297,7 @@ export class SiegeBattle {
       text:
         kind === 'tower'
           ? 'Its guns are silent. Cover that side yourself.'
-          : 'The Legion can come through the gap.',
+          : 'The Tide can come through the gap.',
       tone: 'danger',
     });
   }
@@ -344,7 +345,7 @@ export class SiegeBattle {
       if (!unit.active) continue;
       const { x, z } = unit.position;
       const { id, massKg } = unit.spec;
-      const kind = id === 'skorpion' ? 'artillery' : massKg > 4000 ? 'heavy' : 'light';
+      const kind = id === 'squall' ? 'artillery' : massKg > 4000 ? 'heavy' : 'light';
       blips.push({ x, z, kind });
     }
     for (const { to } of this.barrage.shells) blips.push({ x: to.x, z: to.z, kind: 'shell' });

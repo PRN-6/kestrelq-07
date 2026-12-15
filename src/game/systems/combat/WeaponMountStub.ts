@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { LIMITS } from '@/game/entities/mech/KestrelRig';
-import { ARTILLERY_MUZZLE_SPEED_MPS } from '@/game/systems/combat/ArtillerySystem';
+import { PLAYER_MECH_CATALOG, type PlayerWeaponSpec } from '@/game/entities/mech/PlayerMechCatalog';
 import type { MechRigHandles } from '@/types/mech';
 import { clamp, damp, dampAngleRadians, degToRad } from '@/utils/math';
 
@@ -22,6 +22,7 @@ export function aimTurretAtWorldPoint(
   worldAimPoint: THREE.Vector3,
   dt: number,
   turretTraverseSpeed = 16,
+  weapon: PlayerWeaponSpec = PLAYER_MECH_CATALOG.q07.weapon,
 ): TurretAimResult {
   rig.chassis.updateMatrixWorld(true);
   tempChassisTarget.copy(worldAimPoint);
@@ -31,7 +32,7 @@ export function aimTurretAtWorldPoint(
   const dzYaw = tempChassisTarget.z - rig.turretPivot.position.z;
   const horizYawDist = Math.max(0.5, Math.hypot(dxYaw, dzYaw));
 
-  // Resolve muzzle local offset inside BarrelElevationPivot (e.g. M1A4 +0.404m bore height).
+  // Resolve muzzle local offset inside BarrelElevationPivot (e.g. a raised bore).
   const recoilOffset =
     rig.muzzleAnchor.parent === rig.barrelElevationPivot ? null : rig.muzzleAnchor.parent?.position;
   tempMuzzleInElev.copy(rig.muzzleAnchor.position);
@@ -65,9 +66,16 @@ export function aimTurretAtWorldPoint(
 
   // Add slight ballistic gravity compensation beyond ~18m so long shots land at crosshair center.
   const targetDist = Math.hypot(ex, ey, ez);
-  const flightTimeSec = Math.max(0, (targetDist - 4.5) / ARTILLERY_MUZZLE_SPEED_MPS);
+  const muzzleReach = -tempMuzzleInElev.z - (recoilOffset?.z ?? 0) + 0.15;
+  const flightTimeSec = Math.max(0, (targetDist - muzzleReach) / weapon.muzzleSpeedMps);
   const gravityCompMeters =
-    targetDist > 18 ? 0.5 * Math.abs(ENGINE_CONFIG.gravity.y) * flightTimeSec * flightTimeSec : 0;
+    targetDist > 18
+      ? 0.5 *
+        Math.abs(ENGINE_CONFIG.gravity.y) *
+        weapon.gravityScale *
+        flightTimeSec *
+        flightTimeSec
+      : 0;
   const compensatedY = ey + gravityCompMeters;
 
   const totalDist = Math.max(1.0, Math.hypot(compensatedY, fwdHoriz));

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { GameEngine, type EngineSettingsPayload } from '@/game/core/GameEngine';
+import { attachPilotRecorder } from '@/game/profile/PilotRecorder';
 import { useGameStore } from '@/stores/useGameStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 
@@ -13,6 +14,7 @@ function selectEngineSettings(
   return {
     timeOfDay: state.timeOfDay,
     weather: state.weather,
+    mechId: state.mechId ?? 'q07',
     gpuPreference: state.gpuPreference ?? 'high-performance',
     qualityPreset: state.qualityPreset,
     resolutionScale: state.resolutionScale,
@@ -77,10 +79,18 @@ export function EngineHost({ rebootToken }: EngineHostProps) {
           store.setCoopPanelOpen(true);
         }
       }),
+      engine.events.on('mech:changed', ({ mechId }) => {
+        useGameStore.getState().setMechId(mechId);
+        useSettingsStore.getState().updateSettings({ mechId });
+      }),
       engine.events.on('engine:error', (err) => {
         useGameStore.getState().setError(err);
       }),
     ];
+
+    unsubscribers.push(
+      attachPilotRecorder(engine.events, () => useSettingsStore.getState().mechId ?? 'q07'),
+    );
 
     const unsubscribeSettings = useSettingsStore.subscribe((state) => {
       engine.applySettings(selectEngineSettings(state));

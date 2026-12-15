@@ -9,9 +9,9 @@ export function LoadingScreen() {
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#0a0c0b]">
       <div className="w-full max-w-lg px-6">
         <TacticalPanel
-          title="FELDREß COMBAT ARCHITECTURE"
-          subtitle="PROJECT 86 // ENGINE BOOT SEQUENCE"
-          badge="PHASE 02"
+          title="KESTREL COMBAT ARCHITECTURE"
+          subtitle="KESTREL // ENGINE BOOT SEQUENCE"
+          badge="Q-07"
         >
           <div className="space-y-4">
             <div className="flex items-center justify-between font-mono text-xs uppercase">

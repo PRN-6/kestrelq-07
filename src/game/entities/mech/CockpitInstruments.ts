@@ -143,6 +143,7 @@ export class CockpitInstruments {
     specs: readonly ScreenSpec[],
     private readonly unit: string,
     time: { value: number },
+    private readonly mainGun: string,
   ) {
     this.group.name = 'Cockpit_Displays';
     const painters: Record<string, Screen['draw']> = {
@@ -361,7 +362,7 @@ export class CockpitInstruments {
   private drawGun(c: CanvasRenderingContext2D, w: number): void {
     const r = this.readings;
     const ready = r.cannon >= 0.99;
-    this.text(c, '57 MM', 20, 30, 26);
+    this.text(c, this.mainGun, 20, 30, 26);
     this.text(c, ready ? 'READY' : 'LOADING', w - 20, 30, 26, ready ? INK : AMBER, 'right');
     // Reload ladder.
     const cells = 14;

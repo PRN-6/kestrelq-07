@@ -124,7 +124,7 @@ describe('Room service, WebRTC Room protocol & StateTrack', () => {
   });
 
   it('admits up to 4 players, deduplicates names, relays state/fire, and blocks HOST_ONLY spoofing', async () => {
-    const host = Room.host('Shin', 'm1a4');
+    const host = Room.host('Shin', 'q07');
     const guests: Room[] = [];
     const hostMessages: { from: number; t: string }[] = [];
     const guest1Messages: { from: number; t: string }[] = [];
@@ -133,7 +133,7 @@ describe('Room service, WebRTC Room protocol & StateTrack', () => {
     for (let i = 1; i < MAX_PLAYERS; i++) {
       const [hostSide, guestSide] = pairLinks();
       host.admit(hostSide);
-      const guest = await Room.join(guestSide, 'Shin', i % 2 ? 'q07' : 'm1a4');
+      const guest = await Room.join(guestSide, 'Shin', 'q07');
       guests.push(guest);
     }
     expect(host.isFull).toBe(true);
@@ -142,7 +142,7 @@ describe('Room service, WebRTC Room protocol & StateTrack', () => {
     // 5th player is refused with 'full'.
     const [hostSide5, guestSide5] = pairLinks();
     host.admit(hostSide5);
-    await expect(Room.join(guestSide5, 'Late', 'm1a4')).rejects.toThrow('full');
+    await expect(Room.join(guestSide5, 'Late', 'q07')).rejects.toThrow('full');
 
     // Wrong protocol version is refused with 'version'.
     const [hostSideVer, guestSideVer] = pairLinks();
@@ -150,7 +150,7 @@ describe('Room service, WebRTC Room protocol & StateTrack', () => {
     const verClosed = new Promise<string>((resolve) => {
       guestSideVer.onMessage = (raw) => resolve(raw);
     });
-    guestSideVer.send(encode({ t: 'hello', protocol: PROTOCOL + 99, name: 'Old', mech: 'm1a4' }));
+    guestSideVer.send(encode({ t: 'hello', protocol: PROTOCOL + 99, name: 'Old', mech: 'q07' }));
     expect(JSON.parse(await verClosed)).toEqual({ t: 'refused', reason: 'version' });
 
     guests[0]!.events.on('message', ({ from, message }) =>

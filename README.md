@@ -1,8 +1,8 @@
-# Project 86 — 3D Quadrupedal Mech Combat Game (Phase 01: Project Foundation)
+# Kestrel — 3D Quadrupedal Mech Combat Game
 
 A browser-based 3D third-person mech combat game foundation built with native **Three.js**, **Rapier3D**, **React**, **TypeScript (strict mode)**, **Zustand**, **GSAP**, **Howler.js**, and **Tailwind CSS**, inspired by the mechanical warfare and quadrupedal combat machines of _86: Eighty-Six_.
 
-> Press **Defend the fortress** to hold Strongpoint Vesper against six waves of the Legion, or **Free roam** to explore the valley and hunt its garrison. Both work alone or with 2–4 players over WebRTC: open **Squad Co-op** to host or join a room.
+> Choose **Main mission · Titan** to hunt the railgun carrier, **Defend the fortress** to hold Strongpoint Vesper against six waves, or **Free roam** to explore the valley. All three work solo or with 2–4 pilots. Open **Squad Co-op** to host or join a room.
 
 ## Co-op Multiplayer & Vercel Deployment
 
@@ -48,6 +48,13 @@ The game requests high-performance WebGL 2 when it starts. The browser and opera
 
 If the browser rejects the first request, the game retries with the same power preference and allows a slower context. Settings flags this fallback and warns separately about known software renderers. If software rendering appears, check browser graphics acceleration and restart the browser. On multi-GPU Windows laptops, select the browser under **Settings → System → Display → Graphics** and set its GPU preference to **High performance**.
 
+## Main mission · Titan
+
+1. Press **M** and follow the bearing to the amber search area. The six-legged Titan stays dormant until a pilot comes within 420 m. Its siren starts a six-minute countdown. Retreating or respawning keeps the clock running.
+2. Get within 180 m and press **G**. Stay in range for two seconds to send the exact east and north grid numbers to the whole squad. The Titan's armour resists ordinary attacks.
+3. The assigned **Bastion** pilot presses **B**, types both numbers and presses **Enter** to fire. If no Bastion pilot is active, any pilot can use the same console to call the reserve Bastion at Godown 07. Use **Esc** to close the console. An incorrect grid costs time but you can retry.
+4. Confirm the strike before the timer reaches zero. If the Titan fires, its railgun hits Godown 07 and the mission ends in defeat, even for pilots beyond the expanding blast.
+
 ## Explore Vesper Crossing
 
 Free roam begins inside **Godown 07**, a large freight hall beside the south road. Its doors roll open by themselves after a moment. Walk out, turn right onto the road and head north past the fortress into the town. You return here when your mech is destroyed. The hall is built in `src/game/world/environments/Godown.ts`.
@@ -71,23 +78,27 @@ The perimeter road connects eight outlying districts. Each has a pair of guards.
 
 ## Defend the fortress
 
-The Legion attacks Strongpoint Vesper in six waves: Reconnaissance, Vanguard, Armour and guns, Hunters, Bombardment and Spearhead. You lose when the **command bunker** falls, and win when the last wave is destroyed. More pilots bring more enemies.
+The Tide attacks Strongpoint Vesper in six waves: Reconnaissance, Vanguard, Armour and guns, Hunters, Bombardment and Breakthrough. You lose when the **command bunker** falls, and win when the last wave is destroyed. More pilots bring more enemies.
 
-- **The fortress:** walls, gate pylons and towers take damage and collapse. The Legion walks through any gap. Guns on the two northern towers help you until their tower falls. Between waves, engineers give every part back 30% of its strength.
+- **The fortress:** walls, gate pylons and towers take damage and collapse. The Tide walks through any gap. Guns on the two northern towers help you until their tower falls. Between waves, engineers give every part back 30% of its strength.
 - **Repairs:** stand on the round pad beside the bunker to mend your hull.
-- **Artillery:** Skorpions shell you and the walls from far behind the front. A red ring marks where a shell will land and closes as it falls. Walk out of it. After a few salvos the guns move, so hunt them down or kill the scouts that spot for them.
+- **Artillery:** Squalls shell you and the walls from far behind the front. A red ring marks where a shell will land and closes as it falls. Walk out of it. After a few salvos the guns move, so hunt them down or kill the scouts that spot for them.
 - **Tactics:** scouts share what they see, some squads circle to the side walls, damaged machines look for cover, and machines under your gun step aside. Only a few duel you at once; the rest go for the bunker. Later waves react faster and aim better.
 - **Map:** the panel at the top left shows the fortress, its damage, enemies (triangles are artillery) and shells in the air.
 
 In free roam, a patrol that keeps you in sight for a few seconds calls in the same artillery.
 
-The mode lives in `src/game/siege/`. Waves are in `SiegePlan.ts`, the layout and strength of the fortress in `FortressPlan.ts`, and the tactics in `LegionCommand.ts`.
+The mode lives in `src/game/siege/`. Waves are in `SiegePlan.ts`, the layout and strength of the fortress in `FortressPlan.ts`, and the tactics in `TideCommand.ts`.
+
+## Pilot record
+
+Press **Pilot** in the hangar to see your record: machines destroyed (by class), defences won and lost, the most waves held, districts cleared in free roam, your selected rig and the rigs you have fielded. It is saved in this browser only (`localStorage`, key `kestrel-pilot-v1`), with no account. **Copy backup code** gives a `KSTR1-` text code that **Restore from code** reads back on another device or browser. The record lives in `src/game/profile/` and `src/stores/usePilotStore.ts`.
 
 ## Enemy awareness
 
 Enemies notice the mech within 15 m in any direction. Beyond that, they scan a 120° forward arc, with sight ranges from 38 to 115 m depending on the unit. Cover blocks their attacks. Once you leave close range and break sight, they watch your last known position for three seconds before resuming patrol.
 
-Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core stays red through a burst. Grauwolf fires three pulses and Phönix fires four. Ameise scouts open with a single shot and switch to pairs if they keep you in sight. Hard variants add one pulse per burst. Getting behind cover interrupts the burst.
+Watch the hull display for **Alert**, **Locked on** and **Incoming**. The enemy core stays red through a burst. Maul fires three pulses and Stiletto fires four. Wisp scouts open with a single shot and switch to pairs if they keep you in sight. Hard variants add one pulse per burst. Getting behind cover interrupts the burst.
 
 These three agile machines can also sidestep incoming fire if they have room. They need a few seconds to recover and can still take damage while moving. At zero hull you return to your starting place after three seconds, with a five-second shield. In free roam, destroyed enemies stay down until you reset the sandbox.
 
@@ -102,8 +113,11 @@ These three agile machines can also sidestep incoming fire if they have room. Th
 | `Space`                                        | Jump and pull toward a latched grapple or the midpoint of two anchors.               |
 | `Mouse` (Click canvas to lock cursor, or drag) | Orbit third-person camera & aim independent turret                                   |
 | `Left mouse button`                            | Fire the selected weapon. Hold it for the minigun.                                   |
-| `F`, or `1` / `2`                              | Swap weapons, or pick the 57 mm cannon / the minigun under the nose                  |
-| `Mouse Wheel`                                  | Adjust camera follow distance                                                        |
+| `F`, or `1` / `2`                              | Swap weapons, or select the main gun / nose minigun                                  |
+| `Right mouse button`                           | Hold to aim. With Longbow's rail cannon, hold to enter the scope.                    |
+| `Mouse Wheel`                                  | Adjust follow distance or switch between 4×, 8× and 12× while scoped                 |
+| `T`                                            | Switch between thermal and optical vision in the Longbow scope                       |
+| `R`                                            | Activate the equipped rig's ability. Longbow uses the scope controls instead.        |
 | `V`                                            | Climb into the cockpit (first person) or back outside                                |
 | `C`                                            | Toggle Third-Person Follow Camera / Debug Orbit Camera                               |
 | `F3`                                           | Toggle System Telemetry Overlay                                                      |
@@ -111,6 +125,25 @@ These three agile machines can also sidestep incoming fire if they have room. Th
 | `P`                                            | Switch between clear skies and rain                                                  |
 | `F4`                                           | Toggle Rapier3D Physics Collider Wireframe                                           |
 | `Escape`                                       | Pause / Resume simulation                                                            |
+
+### Mech abilities
+
+The weapon panel shows the active ability and remaining time. Cooldowns start on activation, except for Tempest, which starts recharging when the salvo fires.
+
+| Rig       | Ability                                                                                                              | Cooldown |
+| --------- | -------------------------------------------------------------------------------------------------------------------- | -------- |
+| Kestrel   | Cold feed vents the minigun and prevents heat buildup for 5 seconds.                                                 | 18 s     |
+| Wolfhound | Flak rush doubles the reload speed of the scatter cannon for 4 seconds.                                              | 14 s     |
+| Longbow   | Thermal vision highlights exposed enemies. The rangefinder reaches 750 m. Allow the sight to settle after each shot. | Hold RMB |
+| Bastion   | Bulwark reduces damage by 75% for 6 seconds.                                                                         | 22 s     |
+| Swift     | Radar sweep tracks enemies within 400 m for 8 seconds. Gold diamonds mark Squalls.                                   | 18 s     |
+| Wraith    | Vector dash bursts forward or in the direction you steer with WASD.                                                  | 6 s      |
+| Tempest   | Saturation arms the next main-gun volley with eight rockets.                                                         | 16 s     |
+| Valkyrie  | Field repair restores up to 25% hull over 5 seconds.                                                                 | 24 s     |
+
+Squalls fire three rockets in a free-roam barrage and four in Siege, roughly 0.2 seconds apart. Leave the red rings before the rockets land. In free roam, breaking contact with the spotters stops the rest of the barrage.
+
+### Weather
 
 Choose **Time of day** and **Weather** independently in **System Settings** before deployment or from the pause menu. **Cycle** runs a six-minute day and night. **Dynamic** brings a shower every two and a half minutes. Pressing `N` or `P` switches that setting back to manual control. Preferences are saved locally and apply to your battlefield view, including in co-op. The inspection bay keeps its own lighting.
 
@@ -122,15 +155,16 @@ Three.js and Rapier3D run completely outside React's render lifecycle inside `Ga
 - **Rendering (`src/game/rendering/` & `src/game/shaders/`):** `Renderer` (ACES Filmic, sRGB, DPR scaling), `Lighting` (sun shadows + hemisphere fill + GLSL atmospheric sky dome + exponential fog), `PostProcessing` (multisampled HDR target with ambient occlusion, glow, sun shafts, and grading), `atmosphereChunks` (height fog and shadow fade), `detailLevels` (simplified models for distant props), `QualityManager` (`Low`, `Medium`, `High`, `Ultra` presets), and `ShaderRegistry`.
 - **Physics (`src/game/physics/`):** `PhysicsWorld`, `CollisionGroups`, and `PhysicsDebugRenderer`.
 - **Camera & Input (`src/game/camera/` & `src/game/input/`):** `CameraController` (Third-Person Follow with physics raycast collision avoidance, first-person Cockpit with a modelled cabin and live displays, Debug Orbit), `InputManager` (pointer lock, drag fallback, blur/focus reset, gamepad slot).
-- **Entities & World (`src/game/entities/`, `src/game/systems/`, `src/game/world/`):** `KestrelRig`, `LegionRig`, `LegionCatalog`, `EnemyUnit`, `PlayerMechProxy`, `ProxyMovementSystem`, `QuadrupedLocomotionSystem`, `LegionLocomotionSystem`, `SandboxTerrain` (`Valley`, `Footprints`, `Grass`), and `SandboxEnvironment`.
-- **Siege (`src/game/siege/`):** `SiegeBattle` (facade), `SiegeDirector` (waves), `LegionCommand` (tactics), `NavGrid` (paths), `LegionBarrage` (artillery), `TowerGuns` and `Fortress` (destructible parts).
+- **Entities & World (`src/game/entities/`, `src/game/systems/`, `src/game/world/`):** `KestrelRig`, `TideRig`, `TideCatalog`, `EnemyUnit`, `PlayerMechProxy`, `ProxyMovementSystem`, `QuadrupedLocomotionSystem`, `TideLocomotionSystem`, `SandboxTerrain` (`Valley`, `Footprints`, `Grass`), and `SandboxEnvironment`.
+- **Siege (`src/game/siege/`):** `SiegeBattle` (facade), `SiegeDirector` (waves), `TideCommand` (tactics), `NavGrid` (paths), `TideBarrage` (artillery), `TowerGuns` and `Fortress` (destructible parts).
 - **Audio (`src/game/audio/`):** `AudioManager` (Howler wrapper), `SoundBank` (clips and distances), `BattleAudio` (guns, blasts with the delay of sound) and `MechMovementAudio` (feet, servos, skids).
-- **UI & Stores (`src/ui/`, `src/stores/`):** Military-industrial HUD, Inspection Bay (`KestrelBay` with Player & Legion unit switcher), loading screen, main menu, pause menu, settings panel, and F3 telemetry overlay.
+- **UI & Stores (`src/ui/`, `src/stores/`):** Military-industrial HUD, Inspection Bay (`KestrelBay` with Player & Tide unit switcher), loading screen, main menu, pause menu, settings panel, and F3 telemetry overlay.
 
 ## Asset Pipeline
 
-- **Blender Sources:** `assets-source/mech/` (Player mechs) and `assets-source/enemies/` (earlier Legion models).
-- **Legion Units:** `node assets-source/enemies/forge/build.mjs [unit…]` generates all 7 enemy models into `public/assets/models/enemies/*.glb`. Do not run `build_legion.py` unless you want the earlier designs back.
+- **Blender Sources:** `assets-source/mech/` (Player mechs).
+- **Tide Units:** `node assets-source/enemies/forge/build.mjs [wisp|maul|fuse|halberd|colossus|squall|stiletto…]` generates the seven Tide classes into `public/assets/models/enemies/*.glb`. They share one look from `tide.mjs`: blue-grey armour with amber markings, a glowing slit visor, girder legs on telescoping struts and round pad feet.
+- **Role Mechs:** `node assets-source/mech/forge/build.mjs [brawler|sniper|juggernaut|scout|striker|missile|skirmisher…]` generates the seven playable role rigs, three LODs each, into `public/assets/models/mech/<role>/`. They share one armored leg set from `chassis.mjs`. Each role adds its own features: ram prow, rail gun and tail fins, slab skirts, rotodome, blade fins, shoulder pods or a rocket pod. Armour panels get dark seams and pinstripes, as on the Q-07.
 - **Sound Effects:** `node assets-source/audio/build.mjs` renders every clip into `public/assets/audio/*.wav`. They are original and synthesized; nothing is taken from the anime.
 - See [docs/ASSET_PIPELINE.md](docs/ASSET_PIPELINE.md) for the complete Blender-to-Three.js mechanical rigging, scale (`1 unit = 1 meter`), pivot hierarchy, material naming, KTX2/Draco/Meshopt compression, and LOD specifications.
 

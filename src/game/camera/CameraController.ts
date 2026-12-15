@@ -14,6 +14,7 @@ import { clamp, damp } from '@/utils/math';
 
 /** The follow camera sits higher, so it looks further down at the same target. */
 const SEAT_PITCH = 0.1;
+const ZOOM_STOPS = [4, 8, 12] as const;
 
 export class CameraController {
   readonly camera: THREE.PerspectiveCamera;
@@ -25,6 +26,11 @@ export class CameraController {
   private baseFovDegrees: number = ENGINE_CONFIG.camera.fovDegrees;
   private targetFovOffset = 0;
   private currentFovOffset = 0;
+  private zoomIndex = 0;
+  private scoped = false;
+  private thermal = true;
+  private zoomScale = 1;
+  private kickRadians = 0;
 
   private shakeIntensity = 0;
   private shakeTime = 0;
@@ -68,6 +74,24 @@ export class CameraController {
   resetView(): void {
     this.thirdPersonMode.reset();
     this.cockpitMode.face(0, 0);
+    this.scoped = false;
+    this.thermal = true;
+    this.zoomIndex = 0;
+    this.zoomScale = 1;
+    this.kickRadians = this.currentFovOffset = this.targetFovOffset = 0;
+    this.shakeIntensity = 0;
+  }
+
+  get scopeZoom(): number {
+    return this.scoped ? ZOOM_STOPS[this.zoomIndex]! : 0;
+  }
+
+  get thermalActive(): boolean {
+    return this.scoped && this.thermal;
+  }
+
+  kickRailCannon(): void {
+    this.kickRadians = 0.058;
   }
 
   setMode(mode: CameraMode, input?: InputManager): void {
@@ -136,12 +160,20 @@ export class CameraController {
     sensitivity: number,
     invertY: boolean,
   ): void {
+    this.scoped =
+      !!this.target?.canScope && this.mode !== 'debug-orbit' && input.isActionHeld('aim');
+    if (this.scoped) {
+      const wheel = input.consumeWheelDelta();
+      this.zoomIndex = clamp(this.zoomIndex - Math.sign(wheel), 0, ZOOM_STOPS.length - 1);
+      if (input.isActionPressed('toggleThermal')) this.thermal = !this.thermal;
+    }
     const ctx: CameraUpdateContext = {
       dt,
       input,
       physicsWorld,
       target: this.target,
-      sensitivity,
+      scoped: this.scoped,
+      sensitivity: sensitivity / (this.scopeZoom || 1),
       invertY,
     };
 
@@ -157,13 +189,25 @@ export class CameraController {
 
     // Apply smooth dynamic FOV (for boost/ADS aim zoom/recoil).
     this.currentFovOffset = damp(this.currentFovOffset, this.targetFovOffset, 10, dt);
-    const effectiveFov = this.baseFovDegrees + this.currentFovOffset + this.cockpitFovOffset();
+    // Scale the projected image, so each stop has the same magnification at any base FOV.
+    const base = this.baseFovDegrees + this.cockpitFovOffset();
+    const ordinary = base + this.currentFovOffset;
+    this.zoomScale = damp(this.zoomScale, this.scopeZoom || 1, this.scoped ? 22 : 36, dt);
+    const effectiveFov =
+      this.zoomScale <= 1.0001
+        ? ordinary
+        : (360 / Math.PI) *
+          Math.atan(Math.tan(((this.scoped ? base : ordinary) * Math.PI) / 360) / this.zoomScale);
     if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
       this.camera.fov = effectiveFov;
       this.camera.updateProjectionMatrix();
     }
 
     this.unshakenPosition.copy(this.camera.position);
+
+    // Apply the kick to the sight line itself. The pilot's mouse angle remains intact.
+    if (this.kickRadians > 0 && this.mode !== 'debug-orbit') this.camera.rotateX(this.kickRadians);
+    this.kickRadians = damp(this.kickRadians, 0, 6.8, dt);
 
     // Apply procedural camera shake hook.
     if (this.shakeIntensity > 0.001) {

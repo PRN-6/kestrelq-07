@@ -1,10 +1,10 @@
-import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
+import type { TideUnitId } from '@/game/entities/enemies/TideCatalog';
 import { crossZ, roadX } from '@/game/world/terrain/Valley';
-import type { Lane } from './LegionCommand';
+import type { Lane } from './TideCommand';
 import type { Spot } from './NavGrid';
 
 export interface Squad {
-  readonly unit: LegionUnitId;
+  readonly unit: TideUnitId;
   readonly count: number;
   readonly lane: Lane;
   /** Seconds after the start of the wave. */
@@ -25,83 +25,83 @@ export const LULL_SECONDS = 20;
 export const MAX_FIELDED = 14;
 
 /** Light machines that only take part in sieges, on top of the garrison. */
-export const SIEGE_RESERVES: readonly LegionUnitId[] = [
-  ...(['ameise', 'ameise', 'ameise'] as const),
-  ...(['grauwolf', 'grauwolf', 'grauwolf'] as const),
-  ...(['mine', 'mine', 'mine'] as const),
+export const SIEGE_RESERVES: readonly TideUnitId[] = [
+  ...(['wisp', 'wisp', 'wisp'] as const),
+  ...(['maul', 'maul', 'maul'] as const),
+  ...(['fuse', 'fuse', 'fuse'] as const),
 ];
 
 export const WAVES: readonly WavePlan[] = [
   {
     name: 'Reconnaissance',
-    brief: 'Ameise scouts on the main road. Stop them before they report back.',
+    brief: 'Wisp scouts on the main road. Stop them before they report back.',
     squads: [
-      { unit: 'ameise', count: 3, lane: 'north', delay: 0 },
-      { unit: 'grauwolf', count: 1, lane: 'north', delay: 7, perPilot: 1 },
+      { unit: 'wisp', count: 3, lane: 'north', delay: 0 },
+      { unit: 'maul', count: 1, lane: 'north', delay: 7, perPilot: 1 },
     ],
   },
   {
     name: 'Vanguard',
-    brief: 'Grauwolf dragoons on both flanks, with self-propelled mines in front.',
+    brief: 'Maul brawlers on both flanks, with Fuse sappers running ahead.',
     squads: [
-      { unit: 'ameise', count: 1, lane: 'north', delay: 0 },
-      { unit: 'grauwolf', count: 2, lane: 'west', delay: 2 },
-      { unit: 'mine', count: 3, lane: 'north', delay: 6, perPilot: 1 },
-      { unit: 'grauwolf', count: 1, lane: 'east', delay: 12, perPilot: 1 },
+      { unit: 'wisp', count: 1, lane: 'north', delay: 0 },
+      { unit: 'maul', count: 2, lane: 'west', delay: 2 },
+      { unit: 'fuse', count: 3, lane: 'north', delay: 6, perPilot: 1 },
+      { unit: 'maul', count: 1, lane: 'east', delay: 12, perPilot: 1 },
     ],
   },
   {
     name: 'Armour and guns',
-    brief: 'Löwe tanks advance under Skorpion fire. Get out of the red rings.',
+    brief: 'Halberd skirmishers advance under Squall fire. Get out of the red rings.',
     squads: [
-      { unit: 'ameise', count: 2, lane: 'north', delay: 0 },
-      { unit: 'skorpion', count: 1, lane: 'north', delay: 3, perPilot: 1 },
-      { unit: 'lowe', count: 2, lane: 'north', delay: 6 },
-      { unit: 'grauwolf', count: 2, lane: 'east', delay: 14 },
+      { unit: 'wisp', count: 2, lane: 'north', delay: 0 },
+      { unit: 'squall', count: 1, lane: 'north', delay: 3, perPilot: 1 },
+      { unit: 'halberd', count: 2, lane: 'north', delay: 6 },
+      { unit: 'maul', count: 2, lane: 'east', delay: 14 },
     ],
   },
   {
     name: 'Hunters',
-    brief: 'Phönix units are after you, not the walls. Mines follow on the flanks.',
+    brief: 'Stiletto strikers are after you, not the walls. Fuse sappers follow on the flanks.',
     squads: [
-      { unit: 'ameise', count: 2, lane: 'west', delay: 0 },
-      { unit: 'phonix', count: 1, lane: 'north', delay: 4, perPilot: 1 },
-      { unit: 'mine', count: 4, lane: 'west', delay: 9 },
-      { unit: 'grauwolf', count: 3, lane: 'east', delay: 13 },
-      { unit: 'skorpion', count: 1, lane: 'north', delay: 15 },
-      { unit: 'lowe', count: 1, lane: 'north', delay: 20, perPilot: 1 },
+      { unit: 'wisp', count: 2, lane: 'west', delay: 0 },
+      { unit: 'stiletto', count: 1, lane: 'north', delay: 4, perPilot: 1 },
+      { unit: 'fuse', count: 4, lane: 'west', delay: 9 },
+      { unit: 'maul', count: 3, lane: 'east', delay: 13 },
+      { unit: 'squall', count: 1, lane: 'north', delay: 15 },
+      { unit: 'halberd', count: 1, lane: 'north', delay: 20, perPilot: 1 },
     ],
   },
   {
     name: 'Bombardment',
-    brief: 'Three Skorpions are setting up beyond the viaduct. Break out and silence them.',
+    brief: 'Three Squall batteries are setting up beyond the viaduct. Break out and silence them.',
     squads: [
-      { unit: 'ameise', count: 3, lane: 'north', delay: 0 },
-      { unit: 'skorpion', count: 3, lane: 'north', delay: 2 },
-      { unit: 'lowe', count: 2, lane: 'west', delay: 10, perPilot: 1 },
-      { unit: 'dinosauria', count: 1, lane: 'north', delay: 16 },
-      { unit: 'grauwolf', count: 2, lane: 'east', delay: 24 },
+      { unit: 'wisp', count: 3, lane: 'north', delay: 0 },
+      { unit: 'squall', count: 3, lane: 'north', delay: 2 },
+      { unit: 'halberd', count: 2, lane: 'west', delay: 10, perPilot: 1 },
+      { unit: 'colossus', count: 1, lane: 'north', delay: 16 },
+      { unit: 'maul', count: 2, lane: 'east', delay: 24 },
     ],
   },
   {
-    name: 'Spearhead',
-    brief: 'Everything they have left. Dinosauria lead the way to the gate.',
+    name: 'Breakthrough',
+    brief: 'Everything they have left. Colossi lead the way to the gate.',
     squads: [
-      { unit: 'ameise', count: 2, lane: 'north', delay: 0 },
-      { unit: 'dinosauria', count: 2, lane: 'north', delay: 2 },
-      { unit: 'skorpion', count: 2, lane: 'north', delay: 5 },
-      { unit: 'mine', count: 4, lane: 'east', delay: 12 },
-      { unit: 'lowe', count: 2, lane: 'west', delay: 14, perPilot: 1 },
-      { unit: 'phonix', count: 2, lane: 'north', delay: 24 },
-      { unit: 'grauwolf', count: 3, lane: 'east', delay: 30 },
-      { unit: 'dinosauria', count: 1, lane: 'north', delay: 42, perPilot: 1 },
+      { unit: 'wisp', count: 2, lane: 'north', delay: 0 },
+      { unit: 'colossus', count: 2, lane: 'north', delay: 2 },
+      { unit: 'squall', count: 2, lane: 'north', delay: 5 },
+      { unit: 'fuse', count: 4, lane: 'east', delay: 12 },
+      { unit: 'halberd', count: 2, lane: 'west', delay: 14, perPilot: 1 },
+      { unit: 'stiletto', count: 2, lane: 'north', delay: 24 },
+      { unit: 'maul', count: 3, lane: 'east', delay: 30 },
+      { unit: 'colossus', count: 1, lane: 'north', delay: 42, perPilot: 1 },
     ],
   },
 ];
 
 /** Where a lane's squads come onto the field, out of sight of the walls. */
-export function staging(lane: Lane, unit: LegionUnitId): Spot {
-  if (unit === 'skorpion') return { x: roadX(-96) + 18, z: -96 };
+export function staging(lane: Lane, unit: TideUnitId): Spot {
+  if (unit === 'squall') return { x: roadX(-96) + 18, z: -96 };
   if (lane === 'west') return { x: -122, z: crossZ(-122) };
   if (lane === 'east') return { x: 122, z: crossZ(122) };
   return { x: roadX(-74), z: -74 };

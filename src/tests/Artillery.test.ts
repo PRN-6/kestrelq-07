@@ -5,12 +5,7 @@ import { AudioManager } from '@/game/audio/AudioManager';
 import { BattleAudio } from '@/game/audio/BattleAudio';
 import { MechMovementAudio } from '@/game/audio/MechMovementAudio';
 import { CameraController } from '@/game/camera/CameraController';
-import {
-  KestrelModels,
-  KestrelRig,
-  KESTREL_URLS,
-  M1A4_URLS,
-} from '@/game/entities/mech/KestrelRig';
+import { KestrelModels, KestrelRig, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
 import { InputManager } from '@/game/input/InputManager';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
@@ -99,7 +94,7 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
       dynamic: false,
     });
 
-    const loaded = await parseKestrel(M1A4_URLS[0]!);
+    const loaded = await parseKestrel(KESTREL_URLS[0]!);
     const models = new KestrelModels([
       new KestrelRig(loaded.scene),
       new KestrelRig(loaded.scene.clone()),
@@ -202,119 +197,113 @@ describe('Main artillery cannon firing, ballistics, and mechanical recoil', () =
     expect(physics.bodyCount).toBe(0);
   }, 30000);
 
-  it.each([
-    { name: 'M1A4 Juggernaut', url: M1A4_URLS[0]! },
-    { name: 'Q-07 Kestrel', url: KESTREL_URLS[0]! },
-  ])(
-    'frames $name chassis & turret clear of center crosshair and converges turret onto raycast',
-    async ({ url }) => {
-      const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
-      physics.createStaticGround(160, 160, 2, 0);
+  it('frames Q-07 Kestrel chassis & turret clear of center crosshair and converges turret onto raycast', async () => {
+    const url = KESTREL_URLS[0]!;
+    const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
+    physics.createStaticGround(160, 160, 2, 0);
 
-      // Tall target billboard directly downrange along over-shoulder camera line (x = +1.85, z = -22)
-      physics.createBoxBody({
-        position: { x: 1.85, y: 2.0, z: -22 },
-        halfExtents: { x: 2.0, y: 2.0, z: 0.5 },
-        dynamic: false,
-      });
+    // Tall target billboard directly downrange along over-shoulder camera line (x = +1.85, z = -22)
+    physics.createBoxBody({
+      position: { x: 1.85, y: 2.0, z: -22 },
+      halfExtents: { x: 2.0, y: 2.0, z: 0.5 },
+      dynamic: false,
+    });
 
-      const loaded = await parseKestrel(url);
-      const models = new KestrelModels([
-        new KestrelRig(loaded.scene),
-        new KestrelRig(loaded.scene.clone()),
-        new KestrelRig(loaded.scene.clone()),
-      ]);
+    const loaded = await parseKestrel(url);
+    const models = new KestrelModels([
+      new KestrelRig(loaded.scene),
+      new KestrelRig(loaded.scene.clone()),
+      new KestrelRig(loaded.scene.clone()),
+    ]);
 
-      const canvas = document.createElement('div');
-      const input = new InputManager(canvas);
-      input.setGameplayEnabled(true);
-      const cameraController = new CameraController(16 / 9, canvas);
-      const scene = new THREE.Scene();
-      const artillery = new ArtillerySystem(scene, physics);
+    const canvas = document.createElement('div');
+    const input = new InputManager(canvas);
+    input.setGameplayEnabled(true);
+    const cameraController = new CameraController(16 / 9, canvas);
+    const scene = new THREE.Scene();
+    const artillery = new ArtillerySystem(scene, physics);
 
-      const impacts: THREE.Vector3[] = [];
-      artillery.onImpact = (ev) => {
-        impacts.push(ev.point.clone());
-      };
+    const impacts: THREE.Vector3[] = [];
+    artillery.onImpact = (ev) => {
+      impacts.push(ev.point.clone());
+    };
 
-      const player = new PlayerMechProxy(
-        scene,
-        physics,
-        input,
-        cameraController,
-        models,
-        undefined,
-        undefined,
-        artillery,
-      );
-      artillery.setExcludeBody(player.getExcludeRigidBody());
-      cameraController.setTarget(player);
+    const player = new PlayerMechProxy(
+      scene,
+      physics,
+      input,
+      cameraController,
+      models,
+      undefined,
+      undefined,
+      artillery,
+    );
+    artillery.setExcludeBody(player.getExcludeRigidBody());
+    cameraController.setTarget(player);
 
-      const dt = 1 / 60;
-      let lastReticle = player.syncTurretAndReticle(dt, 1280, 720);
-      for (let i = 0; i < 45; i += 1) {
-        player.fixedUpdate(dt);
-        artillery.fixedUpdate(dt);
-        physics.step(dt);
-        player.updatePose(dt, 1);
-        artillery.update(dt, 1);
-        cameraController.update(dt, input, physics, 1, false);
-        lastReticle = player.syncTurretAndReticle(dt, 1280, 720);
-        input.endFrame();
-      }
+    const dt = 1 / 60;
+    let lastReticle = player.syncTurretAndReticle(dt, 1280, 720);
+    for (let i = 0; i < 45; i += 1) {
+      player.fixedUpdate(dt);
+      artillery.fixedUpdate(dt);
+      physics.step(dt);
+      player.updatePose(dt, 1);
+      artillery.update(dt, 1);
+      cameraController.update(dt, input, physics, 1, false);
+      lastReticle = player.syncTurretAndReticle(dt, 1280, 720);
+      input.endFrame();
+    }
 
-      // 1. Mech chassis & turret stay cleanly to the lower-left of screen center (crosshair unobstructed)
-      const chassisWorld = new THREE.Vector3();
-      player.rig.chassis.getWorldPosition(chassisWorld);
-      const chassisNdc = chassisWorld.clone().project(cameraController.camera);
-      expect(chassisNdc.x).toBeLessThan(-0.08);
-      expect(chassisNdc.y).toBeLessThan(-0.08);
+    // 1. Mech chassis & turret stay cleanly to the lower-left of screen center (crosshair unobstructed)
+    const chassisWorld = new THREE.Vector3();
+    player.rig.chassis.getWorldPosition(chassisWorld);
+    const chassisNdc = chassisWorld.clone().project(cameraController.camera);
+    expect(chassisNdc.x).toBeLessThan(-0.08);
+    expect(chassisNdc.y).toBeLessThan(-0.08);
 
-      const turretWorld = new THREE.Vector3();
-      player.rig.turretPivot.getWorldPosition(turretWorld);
-      const turretNdc = turretWorld.clone().project(cameraController.camera);
-      expect(turretNdc.x).toBeLessThan(-0.06);
+    const turretWorld = new THREE.Vector3();
+    player.rig.turretPivot.getWorldPosition(turretWorld);
+    const turretNdc = turretWorld.clone().project(cameraController.camera);
+    expect(turretNdc.x).toBeLessThan(-0.06);
 
-      // 2. Raycast detected target wall & turret + barrel bore converged cleanly onto screen center reticle
-      expect(lastReticle.rangeMeters).not.toBeNull();
-      expect(lastReticle.rangeMeters!).toBeGreaterThan(15);
-      expect(lastReticle.rangeMeters!).toBeLessThan(26);
-      expect(lastReticle.aligned).toBe(true);
-      expect(Math.abs(lastReticle.gunOffsetPxX)).toBeLessThan(8);
-      expect(Math.abs(lastReticle.gunOffsetPxY)).toBeLessThan(8);
+    // 2. Raycast detected target wall & turret + barrel bore converged cleanly onto screen center reticle
+    expect(lastReticle.rangeMeters).not.toBeNull();
+    expect(lastReticle.rangeMeters!).toBeGreaterThan(15);
+    expect(lastReticle.rangeMeters!).toBeLessThan(26);
+    expect(lastReticle.aligned).toBe(true);
+    expect(Math.abs(lastReticle.gunOffsetPxX)).toBeLessThan(8);
+    expect(Math.abs(lastReticle.gunOffsetPxY)).toBeLessThan(8);
 
-      // 3. Fire shell and verify physical impact lands right on the crosshair target wall (x ~ +1.85, z ~ -21.5)
-      expect(player.fireArtillery()).toBe(true);
-      for (let i = 0; i < 30; i += 1) {
-        player.fixedUpdate(dt);
-        artillery.fixedUpdate(dt);
-        physics.step(dt);
-        player.updatePose(dt, 1);
-        artillery.update(dt, 1);
-        cameraController.update(dt, input, physics, 1, false);
-        player.syncTurretAndReticle(dt, 1280, 720);
-      }
+    // 3. Fire shell and verify physical impact lands right on the crosshair target wall (x ~ +1.85, z ~ -21.5)
+    expect(player.fireArtillery()).toBe(true);
+    for (let i = 0; i < 30; i += 1) {
+      player.fixedUpdate(dt);
+      artillery.fixedUpdate(dt);
+      physics.step(dt);
+      player.updatePose(dt, 1);
+      artillery.update(dt, 1);
+      cameraController.update(dt, input, physics, 1, false);
+      player.syncTurretAndReticle(dt, 1280, 720);
+    }
 
-      expect(impacts.length).toBe(1);
-      expect(impacts[0]!.z).toBeCloseTo(-21.5, 0);
-      // Lateral parallax between camera (+1.85m right) and muzzle (x=0) should converge squarely onto the crosshair ray (x = 1.85m)!
-      expect(Math.abs(impacts[0]!.x - 1.85)).toBeLessThan(0.35);
+    expect(impacts.length).toBe(1);
+    expect(impacts[0]!.z).toBeCloseTo(-21.5, 0);
+    // Lateral parallax between camera (+1.85m right) and muzzle (x=0) should converge squarely onto the crosshair ray (x = 1.85m)!
+    expect(Math.abs(impacts[0]!.x - 1.85)).toBeLessThan(0.35);
 
-      artillery.dispose();
-      player.dispose();
-      cameraController.dispose();
-      input.dispose();
-      physics.dispose();
-      expect(physics.bodyCount).toBe(0);
-    },
-    30000,
-  );
+    artillery.dispose();
+    player.dispose();
+    cameraController.dispose();
+    input.dispose();
+    physics.dispose();
+    expect(physics.bodyCount).toBe(0);
+  }, 30000);
 
   it('activates precision ADS zoom and optical reticle telemetry while holding RMB (even before pointer lock)', async () => {
     const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
     physics.createStaticGround(120, 120, 2, 0);
 
-    const loaded = await parseKestrel(M1A4_URLS[0]!);
+    const loaded = await parseKestrel(KESTREL_URLS[0]!);
     const models = new KestrelModels([
       new KestrelRig(loaded.scene),
       new KestrelRig(loaded.scene.clone()),

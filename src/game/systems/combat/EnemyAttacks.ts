@@ -3,8 +3,10 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION_GROUPS, CollisionLayer } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import type { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import type { LegionAwareness } from '@/game/entities/enemies/LegionAwareness';
+import { GUN_WEIGHT, type TideAwareness } from '@/game/entities/enemies/TideAwareness';
+import type { MechAbility } from './MechAbilities';
 import type { MechEffects } from '@/game/systems/animation/MechEffects';
+import type { PlayerDefenseSpec } from '@/game/entities/mech/PlayerMechCatalog';
 import type { PlayerDefenseInfo, Vector3Snapshot } from '@/types/engine';
 
 interface Pulse {
@@ -24,7 +26,7 @@ interface Pulse {
 export interface DefenseHooks {
   onDefense?(info: PlayerDefenseInfo): void;
   onIncomingImpact?(point: THREE.Vector3, damage: number, weight: number): void;
-  /** A Legion gun went off at this point. */
+  /** A Tide gun went off at this point. */
   onEnemyShot?(muzzle: THREE.Vector3, weight: number): void;
   /** A pulse went past the pilot without hitting. */
   onNearMiss?(point: THREE.Vector3): void;
@@ -78,6 +80,10 @@ export class EnemyAttacks {
   private readonly muzzle = new THREE.Vector3();
   private readonly pulses: Pulse[] = [];
   private readonly spareMeshes: THREE.Mesh[] = [];
+  private maxHull = 100;
+  private bulwark = false;
+  private shieldDuration = SHIELD_SECONDS;
+  private repairScale = 1;
   private shield = SHIELD_SECONDS;
   private respawn = 0;
   private hull = 100;
@@ -94,6 +100,15 @@ export class EnemyAttacks {
     private readonly effects: MechEffects,
     private readonly hooks: DefenseHooks,
   ) {}
+
+  /** Applies class armor/shield/repair scaling while keeping external hull as 0–100%. */
+  setDefenseProfile(defense: PlayerDefenseSpec): void {
+    this.maxHull = Math.max(25, defense.maxHull);
+    this.shieldDuration = defense.shieldSeconds;
+    this.repairScale = defense.repairScale;
+    this.shield = Math.min(this.shield, this.shieldDuration);
+    this.publishDefense(this.readout.alerted, this.readout.charging);
+  }
 
   get status() {
     return this.readout;
@@ -117,7 +132,7 @@ export class EnemyAttacks {
 
   /** `muzzle` is where the barrel ends; the pulse itself starts inside the hull. */
   readonly launch = (
-    contact: LegionAwareness,
+    contact: TideAwareness,
     source: RAPIER.RigidBody,
     muzzle: THREE.Vector3 = contact.origin,
   ) => {
@@ -171,16 +186,16 @@ export class EnemyAttacks {
     let mesh = this.spareMeshes.pop();
     if (!mesh) {
       mesh = new THREE.Mesh(this.geometry, this.material);
-      mesh.name = 'Legion pulse';
+      mesh.name = 'Tide pulse';
       mesh.add(new THREE.Mesh(this.tailGeometry, this.tailMaterial));
     }
     mesh.position.set(origin.x, origin.y, origin.z);
     mesh.quaternion.setFromUnitVectors(forward, direction);
     const size = 1 + weight * 1.1;
     // Leave a visible gap between fast pulses. Heavy single shots keep their long trail.
-    mesh.scale.set(size, size, weight <= 0.3 ? 0.54 : size);
+    mesh.scale.set(size, size, weight <= 0.3 || weight === GUN_WEIGHT.squall ? 0.54 : size);
     this.group.add(mesh);
-    this.effects.legionMuzzle(muzzle, direction, weight);
+    this.effects.tideMuzzle(muzzle, direction, weight);
     this.hooks.onEnemyShot?.(muzzle, weight);
     return mesh;
   }
@@ -188,7 +203,8 @@ export class EnemyAttacks {
   /** Blast damage from something other than a pulse, such as artillery. */
   hurt(amount: number, point: THREE.Vector3, weight = 1): void {
     if (this.disabled) return;
-    const damage = this.shield <= 1e-6 ? Math.min(this.hull, Math.max(0, Math.round(amount))) : 0;
+    const scaled = this.scaleDamage(amount);
+    const damage = this.shield <= 1e-6 ? Math.min(this.hull, Math.max(0, Math.round(scaled))) : 0;
     this.hull -= damage;
     this.hooks.onIncomingImpact?.(point, damage, weight);
     if (this.disabled) this.respawn = RESPAWN_SECONDS;
@@ -198,13 +214,22 @@ export class EnemyAttacks {
   /** Field repairs. Returns true while there is still something to fix. */
   repair(amount: number): boolean {
     if (this.disabled || this.hull >= 100) return false;
-    this.hull = Math.min(100, this.hull + amount);
+    this.hull = Math.min(100, this.hull + amount * this.repairScale);
     this.publishDefense(this.readout.alerted, this.readout.charging);
     return this.hull < 100;
   }
 
   applyRemoteDamage(amount: number, point: THREE.Vector3): void {
     this.hurt(amount, point, 0.4);
+  }
+
+  private scaleDamage(amount: number): number {
+    return amount * (100 / this.maxHull) * (this.bulwark ? 0.25 : 1);
+  }
+
+  applyAbility(ability: MechAbility, dt: number): void {
+    this.bulwark = ability.active('juggernaut');
+    if (ability.active('skirmisher')) this.repair(5 * dt);
   }
 
   fixedUpdate(dt: number, units: readonly EnemyUnit[]) {
@@ -218,7 +243,7 @@ export class EnemyAttacks {
           return;
         }
         this.hull = 100;
-        this.shield = SHIELD_SECONDS;
+        this.shield = this.shieldDuration;
         this.respawn = 0;
         this.hooks.onRespawn?.();
       }
@@ -262,7 +287,8 @@ export class EnemyAttacks {
           }
           if (this.localBodyHandle === undefined || hitHandle === this.localBodyHandle) {
             if (!this.disabled) {
-              const damage = this.shield <= 1e-6 ? Math.min(this.hull, pulse.damage) : 0;
+              const scaled = this.scaleDamage(pulse.damage);
+              const damage = this.shield <= 1e-6 ? Math.min(this.hull, scaled) : 0;
               this.hull -= damage;
               this.hooks.onIncomingImpact?.(pos, damage, pulse.weight);
               if (this.disabled) {
@@ -338,10 +364,11 @@ export class EnemyAttacks {
 
   reset() {
     this.clearPulses();
+    this.bulwark = false;
     this.hull = 100;
-    this.shield = SHIELD_SECONDS;
+    this.shield = this.shieldDuration;
     this.respawn = 0;
-    this.readout = INITIAL_DEFENSE;
+    this.readout = { ...INITIAL_DEFENSE, shieldSeconds: Math.ceil(this.shieldDuration) };
     this.hooks.onDefense?.(this.readout);
   }
 

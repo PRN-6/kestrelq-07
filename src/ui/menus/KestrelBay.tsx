@@ -1,15 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import {
-  LEGION_CATALOG,
-  LEGION_UNIT_IDS,
-  type LegionUnitId,
-} from '@/game/entities/enemies/LegionCatalog';
-import { initialRoomCodeFromUrl, mechSwitchHref } from '@/game/net/invite';
+import { TIDE_CATALOG, TIDE_UNIT_IDS, type TideUnitId } from '@/game/entities/enemies/TideCatalog';
+import { PLAYER_MECH_CATALOG } from '@/game/entities/mech/PlayerMechCatalog';
+import { MECH_ABILITIES } from '@/game/systems/combat/MechAbilities';
+import { initialRoomCodeFromUrl } from '@/game/net/invite';
 import { MAX_PLAYERS } from '@/game/net/messages';
 import { useGameStore } from '@/stores/useGameStore';
-import { LEG_IDS, type LegId } from '@/types/mech';
+import { LEG_IDS, PLAYER_MECH_IDS, type LegId, type PlayerMechId } from '@/types/mech';
 import {
-  isKestrel,
   LIMITS,
   POSES,
   poseFor,
@@ -18,6 +15,7 @@ import {
 } from '@/game/entities/mech/KestrelRig';
 import { VIEWS, type InspectionSubject, type View } from '@/game/rendering/InspectionStage';
 import { CoopPanel } from '@/ui/menus/CoopPanel';
+import { PilotPanel } from '@/ui/menus/PilotPanel';
 import './kestrel.css';
 
 const paths = {
@@ -38,6 +36,7 @@ const paths = {
   swap: 'M4 8h16l-3.5-3.5M20 16H4l3.5 3.5',
   squad:
     'M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 20v-2a4 4 0 0 0-3-3.87M16 2.13a4 4 0 0 1 0 7.75',
+  pilot: 'M3 5h18v14H3zM7 11a2 2 0 1 0 4 0 2 2 0 0 0-4 0M6 16q3-3 6 0M14 9h5m-5 4h4',
 };
 function Icon({ name }: { name: keyof typeof paths }) {
   return (
@@ -141,11 +140,15 @@ function Counters({ triangles, textureBytes }: { triangles: number; textureBytes
 
 export function KestrelBay() {
   const engine = useGameStore((s) => s.engineInstance);
+  const activeMechId = useGameStore((s) => s.mechId);
+  const setMechId = useGameStore((s) => s.setMechId);
   const room = useGameStore((s) => s.room);
   const coopPanelOpen = useGameStore((s) => s.coopPanelOpen);
   const setCoopPanelOpen = useGameStore((s) => s.setCoopPanelOpen);
   const stage = engine?.inspection;
   const [inviteCode] = useState(() => initialRoomCodeFromUrl());
+  const [switchingMech, setSwitchingMech] = useState(false);
+  const [pilotOpen, setPilotOpen] = useState(false);
 
   useEffect(() => {
     if (inviteCode && !useGameStore.getState().room.active) {
@@ -187,7 +190,7 @@ export function KestrelBay() {
   }, [stage, subject]);
   useLayoutEffect(
     () => stage?.configure(pose, lod, wire, axes, light),
-    [stage, subject, pose, lod, wire, axes, light],
+    [stage, subject, activeMechId, pose, lod, wire, axes, light],
   );
   useLayoutEffect(() => stage?.rotate(auto), [stage, auto]);
   function snap(v: View) {
@@ -204,6 +207,18 @@ export function KestrelBay() {
       setPart('Chassis');
     }
     setView('Perspective');
+  }
+  async function selectPlayerMech(id: PlayerMechId) {
+    selectSubject('player');
+    if (id === activeMechId) return;
+    setMechId(id);
+    if (!engine) return;
+    setSwitchingMech(true);
+    try {
+      await engine.selectMech(id);
+    } finally {
+      setSwitchingMech(false);
+    }
   }
   function reset() {
     setPose(poseFor());
@@ -222,7 +237,9 @@ export function KestrelBay() {
       setPose({ ...pose, legs: { ...pose.legs, [leg]: { ...pose.legs[leg], [key]: value } } });
     } else setPose({ ...pose, [key]: value });
   }
-  const legionSpec = subject !== 'player' ? LEGION_CATALOG[subject] : null;
+  const activeMech = PLAYER_MECH_CATALOG[activeMechId];
+  const ability = MECH_ABILITIES[activeMechId];
+  const tideSpec = subject !== 'player' ? TIDE_CATALOG[subject] : null;
   const triCount =
     subject === 'player' ? (stage?.models.levels[lod]?.triangles ?? 0) : (stage?.triangles ?? 0);
   const visibleGroups = (
@@ -239,38 +256,13 @@ export function KestrelBay() {
               d="M0 26 13 2h10L10 26zm15 0L28 2h10L25 26zm15 0L43 2h6L36 26z"
             />
           </svg>
-          PROJECT <em>86</em>
+          KESTREL <em>Q-07</em>
         </div>
         <span className="k-division">MECH INSPECTION</span>
         <div className="k-grow" />
         <span className="k-online">
           <i /> SYSTEM ONLINE
         </span>
-        {!isKestrel ? (
-          <a
-            className="k-unit"
-            href={mechSwitchHref('q07')}
-            title="Switch playable mech to Q-07 Kestrel"
-          >
-            <Icon name="swap" />
-            <span>
-              <span className="k-unit-prefix">Switch: </span>Q-07
-              <span className="k-wide"> Kestrel</span>
-            </span>
-          </a>
-        ) : (
-          <a
-            className="k-unit"
-            href={mechSwitchHref('m1a4')}
-            title="Switch playable mech to M1A4 Juggernaut"
-          >
-            <Icon name="swap" />
-            <span>
-              <span className="k-unit-prefix">Switch: </span>M1A4
-              <span className="k-wide"> Juggernaut</span>
-            </span>
-          </a>
-        )}
         <button
           type="button"
           className={`k-coop ${room.active ? 'is-linked' : ''}`}
@@ -282,6 +274,15 @@ export function KestrelBay() {
               ? `Room ${room.code} (${room.players.length}/${MAX_PLAYERS})`
               : 'Squad co-op'}
           </span>
+        </button>
+        <button
+          type="button"
+          className="k-coop"
+          title="Your record on this device"
+          onClick={() => setPilotOpen(true)}
+        >
+          <Icon name="pilot" />
+          <span>Pilot</span>
         </button>
         <button
           type="button"
@@ -309,12 +310,22 @@ export function KestrelBay() {
             </button>
             <button
               type="button"
-              className="k-launch"
-              title="Hold Strongpoint Vesper against six waves of the Legion"
+              className="k-deploy"
+              title="Hold Strongpoint Vesper against six waves of the Tide"
               onClick={() => engine?.startSiege()}
             >
               <span>
                 Defend <span className="k-wide">{room.active ? 'with squad' : 'the fortress'}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="k-launch"
+              title="Hunt the Titan and relay its grid to Bastion before the six-minute countdown ends"
+              onClick={() => engine?.startHunt()}
+            >
+              <span>
+                Main mission<span className="k-wide"> · Titan</span>
               </span>
               <Icon name="launch" />
             </button>
@@ -323,20 +334,31 @@ export function KestrelBay() {
       </header>
       <section className="k-view">
         <div className="k-roster-bar">
-          <span className="k-roster-label">Inspect</span>
+          <span className="k-roster-label">Deploy</span>
           <div className="k-roster" role="group" aria-label="Inspection subject">
-            <button
-              type="button"
-              aria-pressed={subject === 'player'}
-              onClick={() => selectSubject('player')}
-            >
-              {isKestrel ? 'Q-07' : 'M1A4'}
-              <span className="k-wide"> {isKestrel ? 'KESTREL' : 'JUGGERNAUT'}</span>
-            </button>
+            {PLAYER_MECH_IDS.map((id) => {
+              const spec = PLAYER_MECH_CATALOG[id];
+              const equipped = activeMechId === id;
+              const pressed = subject === 'player' && equipped;
+              const shortRole = id === 'q07' ? spec.name : spec.role.split(' / ')[0]!.toUpperCase();
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={`${spec.code} ${spec.name} — ${spec.role} (${spec.classLabel})`}
+                  disabled={switchingMech || (room.active && !equipped)}
+                  aria-pressed={pressed}
+                  className={equipped ? 'is-equipped' : undefined}
+                  onClick={() => void selectPlayerMech(id)}
+                >
+                  {spec.code}
+                  <span className="k-wide"> {shortRole}</span>
+                </button>
+              );
+            })}
             <span className="k-roster-sep" aria-hidden="true" />
-            {LEGION_UNIT_IDS.map((id: LegionUnitId) => {
-              const spec = LEGION_CATALOG[id];
-              const shortName = id === 'mine' ? 'MINE' : spec.name;
+            {TIDE_UNIT_IDS.map((id: TideUnitId) => {
+              const spec = TIDE_CATALOG[id];
               return (
                 <button
                   key={id}
@@ -345,7 +367,7 @@ export function KestrelBay() {
                   aria-pressed={subject === id}
                   onClick={() => selectSubject(id)}
                 >
-                  {spec.code} {shortName}
+                  {spec.code} {spec.name}
                 </button>
               );
             })}
@@ -355,11 +377,27 @@ export function KestrelBay() {
           <div className="k-identity">
             <div>
               <i />{' '}
-              {legionSpec
-                ? `LEGION ${legionSpec.code} // ${legionSpec.role.toUpperCase()} (${legionSpec.legCount} LEGS)`
-                : `${isKestrel ? 'Q-07' : 'M1A4'} / QUADRUPED`}
+              {tideSpec
+                ? `TIDE ${tideSpec.code} // ${tideSpec.role.toUpperCase()} (${tideSpec.legCount} LEGS)`
+                : `${activeMech.code} // ${activeMech.role.toUpperCase()} — ${activeMech.classLabel.toUpperCase()}`}
             </div>
-            <h1>{legionSpec ? legionSpec.name : isKestrel ? 'KESTREL' : 'JUGGERNAUT'}</h1>
+            <h1>{tideSpec ? tideSpec.name : activeMech.name}</h1>
+            {!tideSpec && (
+              <p className="k-class-meta">
+                {activeMech.summary}
+                {activeMechId !== 'sniper' && (
+                  <strong>
+                    R · {ability.name} — {ability.hint}
+                  </strong>
+                )}
+                <span>
+                  HULL {activeMech.defense.maxHull} · TOP{' '}
+                  {activeMech.movement.boostSpeedMps.toFixed(1)} M/S ·{' '}
+                  {activeMech.weapon.shortName.toUpperCase()}
+                  {switchingMech ? ' · LOADING RIG...' : ''}
+                </span>
+              </p>
+            )}
           </div>
           <div className="k-focus" ref={viewport} />
           <div className="k-cameras">
@@ -518,6 +556,7 @@ export function KestrelBay() {
       {coopPanelOpen && (
         <CoopPanel initialCode={inviteCode} onClose={() => setCoopPanelOpen(false)} />
       )}
+      {pilotOpen && <PilotPanel onClose={() => setPilotOpen(false)} />}
     </div>
   );
 }

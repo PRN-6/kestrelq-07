@@ -7,11 +7,13 @@ import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { clamp, damp } from '@/utils/math';
 
 export interface CameraTargetProvider {
+  readonly canScope?: boolean;
   getWorldPosition(out: THREE.Vector3): THREE.Vector3;
   getExcludeRigidBody(): RAPIER.RigidBody | undefined;
 }
 
 export interface CameraUpdateContext {
+  readonly scoped?: boolean;
   readonly dt: number;
   readonly input: InputManager;
   readonly physicsWorld: PhysicsWorld;
@@ -69,7 +71,7 @@ export class ThirdPersonCameraMode {
     }
 
     const lookDelta = ctx.input.consumeLookDelta();
-    const wheelDelta = ctx.input.consumeWheelDelta();
+    const wheelDelta = ctx.scoped ? 0 : ctx.input.consumeWheelDelta();
 
     const aiming = ctx.input.isActionHeld('aim');
     this.adsBlend = damp(this.adsBlend, aiming ? 1 : 0, 14, ctx.dt);

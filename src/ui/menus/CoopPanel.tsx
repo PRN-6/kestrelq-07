@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { isKestrel } from '@/game/entities/mech/KestrelRig';
 import {
   inviteUrlFor,
   isValidRoomCode,
   loadSavedCallsign,
-  mechSwitchHref,
   parseRoomCode,
   saveCallsign,
 } from '@/game/net/invite';
 import { MAX_PLAYERS, NAME_LENGTH, cleanName } from '@/game/net/messages';
+import { PLAYER_MECH_CATALOG } from '@/game/entities/mech/PlayerMechCatalog';
 import { RoomTrouble, type RoomProblem } from '@/game/net/roomService';
 import { useGameStore } from '@/stores/useGameStore';
 import { TacticalButton } from '@/ui/components/TacticalButton';
@@ -45,7 +44,9 @@ export function CoopPanel({
   onClose: () => void;
 }) {
   const engine = useGameStore((s) => s.engineInstance);
+  const mechId = useGameStore((s) => s.mechId);
   const room = useGameStore((s) => s.room);
+  const assignedSpec = PLAYER_MECH_CATALOG[mechId] ?? PLAYER_MECH_CATALOG.q07;
 
   const [callsign, setCallsign] = useState(() => loadSavedCallsign() || 'Pilot');
   const [joinCode, setJoinCode] = useState(() => parseRoomCode(initialCode));
@@ -183,14 +184,8 @@ export function CoopPanel({
 
               <div className="border border-[#252b27] bg-[#0d0f0e] px-3 py-2 font-mono text-[11px] uppercase">
                 <div className="text-[#7f8078]">Assigned Rig</div>
-                <div className="mt-0.5 flex items-center gap-2 text-[#e6e4dc]">
-                  <span>{isKestrel ? 'Q-07 Kestrel' : 'M1A4 Juggernaut'}</span>
-                  <a
-                    href={mechSwitchHref(isKestrel ? 'm1a4' : 'q07')}
-                    className="text-[10px] text-[#d4942a] underline-offset-2 hover:underline"
-                  >
-                    Switch
-                  </a>
+                <div className="mt-0.5 text-[#e6e4dc]">
+                  {assignedSpec.code} {assignedSpec.name}
                 </div>
               </div>
             </div>
@@ -339,7 +334,8 @@ export function CoopPanel({
                         )}
                       </div>
                       <span className="text-[11px] text-[#98a4aa] uppercase">
-                        {pilot.mech === 'q07' ? 'Q-07 Kestrel' : 'M1A4 Juggernaut'}
+                        {PLAYER_MECH_CATALOG[pilot.mech]?.code ?? 'Q-07'}{' '}
+                        {PLAYER_MECH_CATALOG[pilot.mech]?.name ?? 'KESTREL'}
                       </span>
                     </div>
                   );
@@ -382,9 +378,19 @@ export function CoopPanel({
                         onClose();
                         engine?.deployRoom('siege');
                       }}
-                      className="cursor-pointer bg-[#efb353] px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#16181a] uppercase hover:bg-[#ffcb74]"
+                      className="cursor-pointer border border-[#9c6c25] bg-[#271e12] px-3.5 py-2 font-mono text-xs text-[#e8aa42] uppercase hover:bg-[#382b18]"
                     >
                       Defend Fortress
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        engine?.deployRoom('hunt');
+                      }}
+                      className="cursor-pointer bg-[#efb353] px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#16181a] uppercase hover:bg-[#ffcb74]"
+                    >
+                      Main mission · Titan
                     </button>
                   </>
                 ) : (

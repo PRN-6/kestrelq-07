@@ -2,7 +2,7 @@
 import { InstancedMesh, Matrix4, Mesh, Scene } from 'three';
 import { describe, expect, it } from 'vitest';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import { LEGION_DEPLOYMENTS, patrolClearance } from '@/game/entities/enemies/LegionDeployment';
+import { TIDE_DEPLOYMENTS, patrolClearance } from '@/game/entities/enemies/TideDeployment';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { ProxyMovementSystem } from '@/game/systems/movement/ProxyMovementSystem';
@@ -191,8 +191,8 @@ describe('Vesper Crossing', () => {
         expect(wall?.distance).toBeCloseTo(3, 2);
       }
     }
-    // Nothing solid may stand where a Legion machine walks.
-    for (const { unit, cfg } of LEGION_DEPLOYMENTS) {
+    // Nothing solid may stand where a Tide machine walks.
+    for (const { unit, cfg } of TIDE_DEPLOYMENTS) {
       const stops = cfg.patrolPoints ?? [cfg.spawn];
       stops.forEach((from, i) => {
         const to = stops[(i + 1) % stops.length]!;

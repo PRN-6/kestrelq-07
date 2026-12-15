@@ -6,7 +6,7 @@ import { EventBus } from '@/game/core/EventBus';
 import { EnemyRegistry } from '@/game/entities/enemies/EnemyRegistry';
 import { Cockpit, COCKPIT_URL } from '@/game/entities/mech/Cockpit';
 import { OwnLegs } from '@/game/entities/mech/CockpitLegs';
-import { KestrelModels, KestrelRig, M1A4_URLS } from '@/game/entities/mech/KestrelRig';
+import { KestrelModels, KestrelRig, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
 import { InputManager } from '@/game/input/InputManager';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
@@ -23,7 +23,7 @@ async function seat() {
   const input = new InputManager(canvas);
   input.setGameplayEnabled(true);
   const controller = new CameraController(16 / 9, canvas);
-  const rig = new KestrelRig((await parseKestrel(M1A4_URLS[0]!)).scene);
+  const rig = new KestrelRig((await parseKestrel(KESTREL_URLS[0]!)).scene);
   const mech = new PlayerMechProxy(scene, world, input, controller, new KestrelModels([rig]));
   const view = new CockpitCameraMode();
   const camera = controller.camera;

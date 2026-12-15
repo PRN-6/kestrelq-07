@@ -1,14 +1,23 @@
 import type { SiegeSnapshot } from '@/game/siege/SiegeDirector';
 import type { BattleMode, GrappleState, SiegePhase } from '@/types/engine';
+import { resolvePlayerMechId, type PlayerMechId } from '@/types/mech';
 import type { JumpPhase } from '@/game/systems/movement/ProxyMovementSystem';
 import { WAVES } from '@/game/siege/SiegePlan';
+import {
+  CHARGE_SECONDS,
+  HUNT_PHASES,
+  SCAN_SECONDS,
+  SITES,
+  type HuntAction,
+  type HuntSnapshot,
+} from '@/game/hunt/HuntMission';
 
 /** Raise this whenever the messages change, so old tabs get a clear notice. */
-export const PROTOCOL = 3;
+export const PROTOCOL = 5;
 export const MAX_PLAYERS = 4;
 export const NAME_LENGTH = 16;
 
-export type MechId = 'm1a4' | 'q07';
+export type MechId = PlayerMechId;
 export type Triple = [number, number, number];
 
 export interface RoomPlayer {
@@ -62,7 +71,7 @@ export interface MinigunState {
   firing: boolean;
 }
 
-/** One Legion machine as the host has it. */
+/** One Tide machine as the host has it. */
 export interface UnitState {
   x: number;
   y: number;
@@ -99,8 +108,10 @@ export type GameMessage =
   | { t: 'start'; battle: number; mode: BattleMode }
   | { t: 'reset'; battle: number; mode: BattleMode }
   | { t: 'siege'; battle: number; s: SiegeSnapshot }
+  | { t: 'hunt'; battle: number; s: HuntSnapshot }
+  | { t: 'order'; battle: number; action: HuntAction }
   | { t: 'shell'; battle: number; from: Triple; to: Triple; seconds: number }
-  | { t: 'legion'; battle: number; tick: number; units: UnitState[] };
+  | { t: 'tide'; battle: number; tick: number; units: UnitState[] };
 
 /** Messages the room itself handles. */
 export type RoomMessage =
@@ -189,7 +200,7 @@ export function encode(message: Message): string {
       at: Math.round(message.at),
       s: packState(message.s),
     });
-  if (message.t === 'legion')
+  if (message.t === 'tide')
     return JSON.stringify({ ...message, units: message.units.map(packUnit) });
   return JSON.stringify(message);
 }
@@ -268,12 +279,29 @@ function siege(value: unknown): SiegeSnapshot {
   };
 }
 
+function hunt(value: unknown): HuntSnapshot {
+  const s = value as Record<string, unknown>;
+  const phase = HUNT_PHASES.find((p) => p === s.phase);
+  if (!phase) throw new Malformed();
+  const origin = s.origin as Record<string, unknown>;
+  return {
+    phase,
+    site: whole(s.site, 0, SITES.length - 1),
+    remaining: num(s.remaining, 0, CHARGE_SECONDS),
+    scanner: whole(s.scanner, -1, MAX_PLAYERS - 1),
+    gunner: whole(s.gunner, -1, MAX_PLAYERS - 1),
+    scan: num(s.scan, 0, SCAN_SECONDS),
+    flight: num(s.flight, 0, 12),
+    origin: { x: num(origin.x), y: num(origin.y), z: num(origin.z) },
+  };
+}
+
 function player(value: unknown): RoomPlayer {
   const p = value as Record<string, unknown>;
   return {
     id: whole(p.id, 0, MAX_PLAYERS - 1),
     name: cleanName(String(p.name)),
-    mech: p.mech === 'q07' ? 'q07' : 'm1a4',
+    mech: resolvePlayerMechId(typeof p.mech === 'string' ? p.mech : undefined),
   };
 }
 
@@ -323,8 +351,21 @@ function read(m: Record<string, unknown>): Message {
       return {
         t: m.t,
         battle: whole(m.battle, 1, 1e9),
-        mode: m.mode === 'siege' ? 'siege' : 'patrol',
+        mode: m.mode === 'siege' || m.mode === 'hunt' ? m.mode : 'patrol',
       };
+    case 'hunt':
+      return { t: 'hunt', battle: whole(m.battle, 1, 1e9), s: hunt(m.s) };
+    case 'order': {
+      const a = m.action as Record<string, unknown>;
+      const battle = whole(m.battle, 1, 1e9);
+      if (a.kind === 'scan') return { t: 'order', battle, action: { kind: 'scan' } };
+      if (a.kind !== 'fire') throw new Malformed();
+      return {
+        t: 'order',
+        battle,
+        action: { kind: 'fire', east: num(a.east), north: num(a.north) },
+      };
+    }
     case 'siege':
       return { t: 'siege', battle: whole(m.battle, 1, 1e9), s: siege(m.s) };
     case 'shell':
@@ -335,9 +376,9 @@ function read(m: Record<string, unknown>): Message {
         to: triple(m.to),
         seconds: num(m.seconds, 0.5, 20),
       };
-    case 'legion':
+    case 'tide':
       return {
-        t: 'legion',
+        t: 'tide',
         battle: whole(m.battle, 1, 1e9),
         tick: whole(m.tick, 0, Number.MAX_SAFE_INTEGER),
         units: list(m.units, 256).map((raw) => {
@@ -364,7 +405,7 @@ function read(m: Record<string, unknown>): Message {
         t: 'hello',
         protocol: whole(m.protocol, 0, 1e6),
         name: cleanName(String(m.name)),
-        mech: m.mech === 'q07' ? 'q07' : 'm1a4',
+        mech: resolvePlayerMechId(typeof m.mech === 'string' ? m.mech : undefined),
       };
     case 'welcome':
       return {

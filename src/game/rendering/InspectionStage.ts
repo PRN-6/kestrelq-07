@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { LEGION_CATALOG, type LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
-import type { LegionRig } from '@/game/entities/enemies/LegionRig';
+import { TIDE_CATALOG, type TideUnitId } from '@/game/entities/enemies/TideCatalog';
+import type { TideRig } from '@/game/entities/enemies/TideRig';
 import { poseFor, type KestrelModels, type RigPose } from '@/game/entities/mech/KestrelRig';
 import { disposeObject3D } from '@/utils/dispose';
 import type { Renderer } from './Renderer';
 
 export const VIEWS = ['Perspective', 'Front', 'Side', 'Rear', 'Top'] as const;
 export type View = (typeof VIEWS)[number];
-export type InspectionSubject = 'player' | LegionUnitId;
+export type InspectionSubject = 'player' | TideUnitId;
 
 const angles: Record<View, [number, number]> = {
   Perspective: [0.433, 0.31],
@@ -71,11 +71,12 @@ export class InspectionStage {
   private readonly key = new THREE.DirectionalLight('#fff1d9', 3.1);
   private readonly guides = new THREE.Group();
   private readonly wire = new THREE.MeshBasicMaterial({ color: '#becfda', wireframe: true });
+  private _models: KestrelModels;
   private readonly footPoints = Array.from({ length: 4 }, () => new THREE.Vector3());
   private readonly pmrem: THREE.WebGLRenderTarget;
   private readonly pad = new THREE.Group();
   private readonly materials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
-  private readonly legionRigs: Partial<Record<LegionUnitId, LegionRig>>;
+  private readonly tideRigs: Partial<Record<TideUnitId, TideRig>>;
   private subject: InspectionSubject = 'player';
   private view: View = 'Perspective';
   private bounds = { left: 0, top: 0, width: 1, height: 1 };
@@ -86,10 +87,11 @@ export class InspectionStage {
 
   constructor(
     private readonly renderer: Renderer,
-    readonly models: KestrelModels,
-    legionRigs: Partial<Record<LegionUnitId, LegionRig>> = {},
+    initialModels: KestrelModels,
+    tideRigs: Partial<Record<TideUnitId, TideRig>> = {},
   ) {
-    this.legionRigs = legionRigs;
+    this._models = initialModels;
+    this.tideRigs = tideRigs;
     const room = new RoomEnvironment();
     const pmrem = new THREE.PMREMGenerator(renderer.instance);
     this.pmrem = pmrem.fromScene(room, 0.04);
@@ -127,9 +129,9 @@ export class InspectionStage {
     const rim = new THREE.DirectionalLight('#c3e3ff', 3.35);
     rim.position.set(4, 4, 5);
     const fill = new THREE.HemisphereLight('#d4eaff', '#796d60', 0.87);
-    this.scene.add(this.pad, models.object, this.guides, this.key, rim, fill);
+    this.scene.add(this.pad, initialModels.object, this.guides, this.key, rim, fill);
 
-    for (const rig of Object.values(legionRigs)) {
+    for (const rig of Object.values(tideRigs)) {
       if (!rig) continue;
       rig.root.visible = false;
       this.scene.add(rig.root);
@@ -147,7 +149,7 @@ export class InspectionStage {
     this.controls.maxPolarAngle = Math.PI * 0.498;
     this.controls.enabled = false;
     this.controls.autoRotateSpeed = 1.2;
-    for (const level of models.levels) {
+    for (const level of initialModels.levels) {
       for (const mesh of level.meshes) this.materials.set(mesh, mesh.material);
     }
     for (let i = 0; i < 32; i++) {
@@ -166,11 +168,29 @@ export class InspectionStage {
     return this.pmrem.texture;
   }
 
+  get models(): KestrelModels {
+    return this._models;
+  }
+
   get triangles() {
     if (this.subject === 'player') {
-      return this.models.rig.triangles;
+      return this._models.rig.triangles;
     }
-    return this.legionRigs[this.subject]?.triangles ?? 0;
+    return this.tideRigs[this.subject]?.triangles ?? 0;
+  }
+
+  setPlayerModels(nextModels: KestrelModels): void {
+    for (const level of this._models.levels) {
+      for (const mesh of level.meshes) this.materials.delete(mesh);
+    }
+    this._models.object.removeFromParent();
+    this._models = nextModels;
+    nextModels.object.visible = this.subject === 'player';
+    this.scene.add(nextModels.object);
+    for (const level of nextModels.levels) {
+      for (const mesh of level.meshes) this.materials.set(mesh, mesh.material);
+    }
+    if (this.subject === 'player') this.setView(this.view);
   }
 
   get activeSubject(): InspectionSubject {
@@ -180,7 +200,7 @@ export class InspectionStage {
   setSubject(subject: InspectionSubject): void {
     this.subject = subject;
     this.models.object.visible = subject === 'player';
-    for (const [id, rig] of Object.entries(this.legionRigs)) {
+    for (const [id, rig] of Object.entries(this.tideRigs)) {
       if (rig) {
         rig.root.visible = id === subject;
       }
@@ -218,18 +238,12 @@ export class InspectionStage {
       const distance = iso ? 15.3 : 30;
       this.camera.fov = (2 * Math.atan(h / (2 * distance * this.extent)) * 180) / Math.PI;
       this.camera.setViewOffset(w, h, w / 2 - left - width / 2, h / 2 - top - height / 2, w, h);
-      const m1a4 =
-        this.models.rig.root.getObjectByName('Mech_Root')?.userData.title === 'M1A4 Juggernaut';
-      this.controls.target.set(
-        0,
-        iso ? (m1a4 ? 1.16 : 1.04) : 1.55,
-        view === 'Side' || overhead ? (m1a4 ? -1.08 : -0.46) : 0,
-      );
+      this.controls.target.set(0, iso ? 1.04 : 1.55, view === 'Side' || overhead ? -0.46 : 0);
       this.camera.position
         .setFromSphericalCoords(distance, Math.PI / 2 - elevation, azimuth - Math.PI)
         .add(this.controls.target);
     } else {
-      const spec = LEGION_CATALOG[this.subject];
+      const spec = TIDE_CATALOG[this.subject];
       const scaleSpan = spec.inspectionCamDistance * 0.72;
       this.extent = Math.min(width / scaleSpan, height / (scaleSpan * 0.68));
       const distance = iso ? spec.inspectionCamDistance * 1.45 : spec.inspectionCamDistance * 2.4;
@@ -281,14 +295,14 @@ export class InspectionStage {
         });
       }
     } else {
-      const legion = this.legionRigs[this.subject];
-      if (legion) {
-        legion.applyNeutral(pose.height, pose.pitch, pose.roll);
-        legion.setTurret(pose.traverse, pose.elevation);
-        const joints: THREE.Object3D[] = [legion.chassis];
-        if (legion.turretYaw) joints.push(legion.turretYaw);
-        if (legion.turretPitch) joints.push(legion.turretPitch);
-        legion.links.forEach((link, idx) => {
+      const tide = this.tideRigs[this.subject];
+      if (tide) {
+        tide.applyNeutral(pose.height, pose.pitch, pose.roll);
+        tide.setTurret(pose.traverse, pose.elevation);
+        const joints: THREE.Object3D[] = [tide.chassis];
+        if (tide.turretYaw) joints.push(tide.turretYaw);
+        if (tide.turretPitch) joints.push(tide.turretPitch);
+        tide.links.forEach((link, idx) => {
           joints.push(link.hip, link.knee, link.foot);
           if (idx < 4) {
             link.foot.getWorldPosition(this.footPoints[idx]!);

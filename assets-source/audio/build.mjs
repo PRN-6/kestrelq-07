@@ -5,7 +5,7 @@
  * All clips are original: they are built from physical parts (shock waves,
  * burning gas, struck steel, an echoing valley) and tuned towards the sound
  * world of "86": dry, hard cannon cracks, skittering metal feet, machine guns
- * that hammer, and a Legion that sounds colder than you do.
+ * that hammer, and a Tide that sounds colder than you do.
  */
 import { mkdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -923,12 +923,12 @@ function landing(heavy) {
   return finish(drive(out, 1.6), { target: heavy ? 0.96 : 0.9, fadeOut: 0.25 });
 }
 
-// --- The Legion -----------------------------------------------------------
+// --- The Tide -----------------------------------------------------------
 /**
  * Their guns keep the weight of a real cannon but the discharge underneath is
  * electric: a falling, slightly detuned howl nothing with a crew would make.
  */
-function legionGun(seed, size) {
+function tideGun(seed, size) {
   const out = silence(1.1 + size * 0.4);
   const pitch = 1 / size ** 0.6;
   mix(out, sonicCrack(0.0012), 0.6, 0.001);
@@ -971,8 +971,8 @@ function legionGun(seed, size) {
   );
 }
 
-/** The Skorpion's howitzer, always far off: a double thud that rolls for seconds. */
-function skorpionLaunch(seed = 611) {
+/** The Squall's howitzer, always far off: a double thud that rolls for seconds. */
+function squallLaunch(seed = 611) {
   const rand = dice(seed);
   const dry = silence(2);
   mix(dry, shock(0.01), 1.2, 0.006);
@@ -1294,6 +1294,10 @@ function front() {
     mix(long, low(blastFar(700 + seed), 260), gain, at);
   }
   // Fade the last stretch into the first so the loop has no seam.
+  return level(loopFade(long, seconds, overlap), 0.85);
+}
+
+function loopFade(long, seconds, overlap) {
   const out = silence(seconds);
   const fade = samples(overlap);
   for (let i = 0; i < out.length; i += 1) out[i] = long[i];
@@ -1302,7 +1306,100 @@ function front() {
     const j = Math.cos(((i / fade) * Math.PI) / 2);
     out[i] = long[i] * k + long[out.length + i] * j;
   }
-  return level(out, 0.85);
+  return out;
+}
+
+/** Steady rain across the open valley: warm curtain wash with fine ground patter. */
+function rainLoop() {
+  const seconds = 12;
+  const overlap = 2;
+  const rand = dice(709);
+  const total = seconds + overlap;
+  const swell = (t) =>
+    0.84 +
+    0.1 * Math.sin((TAU * t) / seconds + 0.5) +
+    0.06 * Math.sin((TAU * 2 * t) / seconds + 2.1);
+  const wash = shape(
+    low(high(pink(total, rand), 190), (t) => 3100 + 600 * swell(t), 0.6),
+    swell,
+  );
+  const mist = shape(
+    band(pink(total, rand), (t) => 2400 + 500 * swell(t + 3), 0.75),
+    (t) => 0.36 * swell(t + 3),
+  );
+  const long = silence(total);
+  mix(long, wash, 1);
+  mix(long, mist, 1);
+  mix(
+    long,
+    grains(total - 0.1, 420, {
+      rand,
+      from: 1100,
+      to: 4400,
+      size: 0.0045,
+      when: (r) => 0.02 + r * (total - 0.14),
+    }),
+    0.11,
+  );
+  mix(
+    long,
+    grains(total - 0.1, 140, {
+      rand,
+      from: 420,
+      to: 1150,
+      size: 0.009,
+      when: (r) => 0.02 + r * (total - 0.14),
+    }),
+    0.13,
+  );
+  const tamed = squeeze(long, { threshold: 0.42, ratio: 2.2, release: 0.06 });
+  return level(centred(loopFade(tamed, seconds, overlap)), 0.82);
+}
+
+/** Rain heard under a roof or inside an armored cockpit: warm roar and metal patter. */
+function rainCoverLoop() {
+  const seconds = 12;
+  const overlap = 2;
+  const rand = dice(719);
+  const total = seconds + overlap;
+  const swell = (t) =>
+    0.86 +
+    0.08 * Math.sin((TAU * t) / seconds + 0.5) +
+    0.06 * Math.sin((TAU * 2 * t) / seconds + 2.1);
+  const wash = shape(
+    low(high(pink(total, rand), 95), (t) => 560 + 90 * swell(t), 0.65),
+    swell,
+  );
+  const long = silence(total);
+  mix(long, wash, 1);
+  mix(long, shape(band(pink(total, rand), 920, 1.1), swell), 0.16);
+  mix(
+    long,
+    low(
+      grains(total - 0.1, 210, {
+        rand,
+        from: 680,
+        to: 2100,
+        size: 0.006,
+        when: (r) => 0.02 + r * (total - 0.14),
+      }),
+      2200,
+    ),
+    0.18,
+  );
+  mix(
+    long,
+    grains(total - 0.1, 75, {
+      rand,
+      from: 340,
+      to: 720,
+      size: 0.011,
+      when: (r) => 0.02 + r * (total - 0.14),
+    }),
+    0.14,
+  );
+  const tamed = squeeze(long, { threshold: 0.42, ratio: 2.2, release: 0.06 });
+  return level(centred(loopFade(tamed, seconds, overlap)), 0.8);
 }
 
 const CLIPS = {
@@ -1344,10 +1441,10 @@ const CLIPS = {
   'jump-launch': jumpLaunch,
   'land-light': () => landing(false),
   'land-heavy': () => landing(true),
-  'legion-gun': () => legionGun(601, 1),
-  'legion-cannon': () => legionGun(641, 1.7),
-  'skorpion-launch': skorpionLaunch,
-  'skorpion-launch-b': () => skorpionLaunch(617),
+  'tide-gun': () => tideGun(601, 1),
+  'tide-cannon': () => tideGun(641, 1.7),
+  'squall-launch': squallLaunch,
+  'squall-launch-b': () => squallLaunch(617),
   incoming,
   'incoming-b': () => incoming(631, 0.89),
   flyby,
@@ -1356,6 +1453,8 @@ const CLIPS = {
   horn,
   'door-roll': doorRoll,
   'front-loop': front,
+  'rain-loop': rainLoop,
+  'rain-cover-loop': rainCoverLoop,
 };
 
 mkdirSync(OUT, { recursive: true });

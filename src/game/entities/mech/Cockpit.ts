@@ -19,7 +19,6 @@ import {
   type ScreenSpec,
 } from '@/game/entities/mech/CockpitInstruments';
 import { OwnLegs } from '@/game/entities/mech/CockpitLegs';
-import { isKestrel } from '@/game/entities/mech/KestrelRig';
 import type { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
 import type { InputManager } from '@/game/input/InputManager';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
@@ -60,6 +59,8 @@ export interface CockpitContext {
   readonly input: InputManager;
   readonly physics: PhysicsWorld;
   readonly events: EventBus;
+  readonly chassisCode?: string;
+  readonly topSpeedMps?: number;
 }
 
 /**
@@ -132,8 +133,9 @@ export class Cockpit {
 
     this.instruments = new CockpitInstruments(
       extras.screens,
-      isKestrel ? 'Q-07' : 'M1A4',
+      context.chassisCode ?? 'Q-07',
       this.uniforms.uTime,
+      context.mech.spec.weapon.shortName.toUpperCase(),
     );
     this.object.add(this.instruments.group);
     this.lamps = createLamps(extras.lamps);
@@ -258,6 +260,8 @@ export class Cockpit {
     for (const rig of this.context.mech.models.levels) {
       const { chassis, turretPivot, legs } = rig.handles;
       const outside = new Set<THREE.Object3D>([turretPivot, ...LEG_IDS.map((id) => legs[id].root)]);
+      // The Longbow's overhead rail crosses the pilot's sight line at low elevation.
+      if (this.context.mech.spec.id === 'sniper') outside.delete(turretPivot);
       const visit = (node: THREE.Object3D): void => {
         if (outside.has(node)) return;
         if (node instanceof THREE.Mesh) {
@@ -333,7 +337,8 @@ export class Cockpit {
     readings.hostiles = alive;
     readings.hostilesTotal = total;
 
-    const wanted = clamp(readings.speed / FULL_SPEED, 0, 1.04) * GAUGE_SWEEP - GAUGE_SWEEP / 2;
+    const topSpeed = this.context.topSpeedMps ?? FULL_SPEED;
+    const wanted = clamp(readings.speed / topSpeed, 0, 1.04) * GAUGE_SWEEP - GAUGE_SWEEP / 2;
     const tremble = readings.speed > 1 ? Math.sin(readings.time * 37) * 0.012 : 0;
     this.needleAngle = entered ? wanted : damp(this.needleAngle, wanted, 7, dt);
     this.needle.quaternion.setFromAxisAngle(this.dialAxis, -this.needleAngle - tremble);

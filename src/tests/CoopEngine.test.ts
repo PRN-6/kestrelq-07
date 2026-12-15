@@ -4,6 +4,8 @@ import { handleRoomRequest, memoryStore } from '../../api/rooms';
 import { AssetManager } from '@/game/core/AssetManager';
 import type { PeerLink } from '@/game/net/PeerLink';
 import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
+import { SITES } from '@/game/hunt/HuntMission';
+import { heightAt } from '@/game/world/terrain/Valley';
 import { SERVICE_STOPS } from '@/game/world/Frontier';
 import { parseKestrel } from './parseKestrel';
 
@@ -140,7 +142,9 @@ const SETTINGS: EngineSettingsPayload = {
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
 
 /** Two engines that only lack a graphics card and a real network. */
-async function twoEngines(): Promise<{ host: GameEngine; guest: GameEngine }> {
+async function twoEngines(
+  guestMech: EngineSettingsPayload['mechId'] = 'q07',
+): Promise<{ host: GameEngine; guest: GameEngine }> {
   vi.spyOn(AssetManager.prototype, 'loadGLTF').mockImplementation(parseKestrel);
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
@@ -157,7 +161,7 @@ async function twoEngines(): Promise<{ host: GameEngine; guest: GameEngine }> {
     }
   });
   const host = new GameEngine(document.createElement('div'), SETTINGS);
-  const guest = new GameEngine(document.createElement('div'), SETTINGS);
+  const guest = new GameEngine(document.createElement('div'), { ...SETTINGS, mechId: guestMech });
   await Promise.all([host.initialize(), guest.initialize()]);
   return { host, guest };
 }
@@ -186,7 +190,7 @@ describe('GameEngine co-op session lifecycle', () => {
     expect(host.roomState.inBattle).toBe(true);
     expect(guest.roomState.inBattle).toBe(true);
 
-    // Step simulation on both engines to verify state + legion sync without errors.
+    // Step simulation on both engines to verify state + tide sync without errors.
     const hostLoop = (host as any).gameLoop;
     const guestLoop = (guest as any).gameLoop;
     for (let i = 1; i <= 10; i++) {
@@ -238,6 +242,79 @@ describe('GameEngine co-op session lifecycle', () => {
 
     host.dispose();
     guest.dispose();
+  }, 60000);
+
+  it('relays the Titan grid to a remote Bastion, shares the outcome and resets the hunt', async () => {
+    const { host, guest } = await twoEngines('juggernaut');
+    const inner = (engine: GameEngine) => engine as any;
+    let now = 0;
+    const run = async (seconds: number) => {
+      for (const end = now + seconds * 1000; now < end;) {
+        now += 50;
+        inner(host).gameLoop.tick(now);
+        inner(guest).gameLoop.tick(now);
+        await Promise.resolve();
+      }
+    };
+    try {
+      await guest.joinRoom(await host.createRoom('Scout'), 'Heavy');
+      await flush();
+      host.deployRoom('hunt');
+      await flush();
+      await run(0.45);
+      expect(guest.huntInfo?.site).toBe(host.huntInfo!.site);
+      expect(guest.huntInfo?.phase).toBe('search');
+      const approach = () => {
+        const site = SITES[host.huntInfo!.site]!;
+        const x = site.x,
+          z = site.z + 112;
+        inner(host).playerMech.resetToSpawn(0, { x, z, y: heightAt(x, z) + 1.6 });
+      };
+      approach();
+      await run(0.55);
+      expect(guest.huntInfo?.phase).toBe('charging');
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG' }));
+      await run(2.5);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyG' }));
+      expect(guest.huntInfo).toMatchObject({
+        phase: 'linked',
+        canFire: true,
+        scanner: 0,
+        gunner: 1,
+      });
+      expect(host.huntInfo?.canFire).toBe(false);
+      const { east, north } = guest.huntInfo!.grid!;
+      guest.setHuntConsole(true);
+      expect(guest.fireBastion(east, north + 1)).toBe(false);
+      expect(guest.fireBastion(east, north)).toBe(true);
+      await run(7.6);
+      for (const engine of [host, guest]) {
+        expect(engine.currentPhase).toBe('debrief');
+        expect(engine.huntInfo?.phase).toBe('won');
+      }
+      host.resetSandbox();
+      host.resume();
+      await flush();
+      await run(0.4);
+      expect(guest.huntInfo).toMatchObject({ phase: 'search', remaining: 360, grid: null });
+      approach();
+      await run(0.5);
+      inner(host).hunt.state.remaining = 0.05;
+      await run(0.55);
+      expect(guest.huntInfo?.phase).toBe('nuke');
+      await run(10);
+      expect(host.huntInfo?.phase).toBe('lost');
+      expect(guest.huntInfo?.phase).toBe('lost');
+      host.leaveRoom();
+      await flush();
+      for (const engine of [host, guest]) {
+        expect(engine.huntInfo).toBeNull();
+        expect(inner(engine).scene.getObjectByName('Tide • Titan')).toBeUndefined();
+      }
+    } finally {
+      host.dispose();
+      guest.dispose();
+    }
   }, 60000);
 
   it('fights one and the same siege on both machines, to the end and into the next round', async () => {

@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import { LEGION_CATALOG } from '@/game/entities/enemies/LegionCatalog';
-import { LEGION_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/LegionDeployment';
+import { TIDE_CATALOG } from '@/game/entities/enemies/TideCatalog';
+import { TIDE_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/TideDeployment';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
@@ -15,12 +15,12 @@ const DT = 1 / 60;
 
 describe('Hard-level area deployments & threat scaling', () => {
   it('populates distinct outer areas with hard-tier garrisons and unique IDs', () => {
-    const ids = new Set(LEGION_DEPLOYMENTS.map((d) => d.cfg.instanceId));
-    expect(ids.size).toBe(LEGION_DEPLOYMENTS.length);
-    expect(LEGION_DEPLOYMENTS.length).toBeGreaterThanOrEqual(24);
+    const ids = new Set(TIDE_DEPLOYMENTS.map((d) => d.cfg.instanceId));
+    expect(ids.size).toBe(TIDE_DEPLOYMENTS.length);
+    expect(TIDE_DEPLOYMENTS.length).toBeGreaterThanOrEqual(24);
 
     const hardAreas = new Set(
-      LEGION_DEPLOYMENTS.filter((d) => d.threat === 'hard').map((d) => d.area),
+      TIDE_DEPLOYMENTS.filter((d) => d.threat === 'hard').map((d) => d.area),
     );
     expect(hardAreas).toEqual(
       new Set([
@@ -32,9 +32,9 @@ describe('Hard-level area deployments & threat scaling', () => {
         ...DISTRICTS.map((p) => p.name),
       ]),
     );
-    expect(LEGION_DEPLOYMENTS.some((d) => d.threat === 'standard')).toBe(true);
+    expect(TIDE_DEPLOYMENTS.some((d) => d.threat === 'standard')).toBe(true);
 
-    const mockUnits = LEGION_DEPLOYMENTS.map((d) => ({
+    const mockUnits = TIDE_DEPLOYMENTS.map((d) => ({
       area: d.area,
       threat: d.threat,
       isDestroyed: false,
@@ -94,7 +94,7 @@ describe('Hard-level area deployments & threat scaling', () => {
       },
     );
 
-    const spec = LEGION_CATALOG.ameise;
+    const spec = TIDE_CATALOG.wisp;
     const gltf = await parseKestrel(spec.url);
     const player = physics.createQuadrupedChassisBody({ x: 0, y: 1.48, z: 20 }).rigidBody;
     player.setGravityScale(0, true);
@@ -104,7 +104,7 @@ describe('Hard-level area deployments & threat scaling', () => {
       physics,
       gltf.scene.clone(),
       {
-        instanceId: 'hard-ameise-test',
+        instanceId: 'hard-wisp-test',
         spec,
         threat: 'hard',
         area: 'Northern Works',
@@ -122,7 +122,7 @@ describe('Hard-level area deployments & threat scaling', () => {
       physics,
       gltf.scene.clone(),
       {
-        instanceId: 'std-ameise-test',
+        instanceId: 'std-wisp-test',
         spec,
         threat: 'standard',
         area: 'Central Crossing',
@@ -180,7 +180,7 @@ describe('Hard-level area deployments & threat scaling', () => {
     }
     expect(damageTaken[0]).toBe(6);
 
-    // Hard ameise survives 2 direct hits (200 < 240) and falls on the 3rd.
+    // Hard wisp survives 2 direct hits (200 < 240) and falls on the 3rd.
     const push = new THREE.Vector3(0, 0, -1);
     expect(hardUnit.takeDamage(100, push)).toBe(false);
     expect(hardUnit.integrityRatio).toBeCloseTo(140 / 240, 3);

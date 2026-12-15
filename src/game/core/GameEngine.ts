@@ -11,20 +11,31 @@ import type { Time } from '@/game/core/Time';
 import { DebugTelemetry } from '@/game/debug/DebugTelemetry';
 import { EnemyRegistry } from '@/game/entities/enemies/EnemyRegistry';
 import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import {
-  LEGION_CATALOG,
-  LEGION_UNIT_IDS,
-  type LegionUnitId,
-} from '@/game/entities/enemies/LegionCatalog';
-import { LEGION_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/LegionDeployment';
-import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
-import { simplifyWaitingParts } from '@/game/entities/enemies/LegionDetail';
-import { LegionRig } from '@/game/entities/enemies/LegionRig';
+import { TIDE_CATALOG, TIDE_UNIT_IDS, type TideUnitId } from '@/game/entities/enemies/TideCatalog';
+import { GUN_WEIGHT } from '@/game/entities/enemies/TideAwareness';
+import { TIDE_DEPLOYMENTS, resolveCombatSector } from '@/game/entities/enemies/TideDeployment';
+import { TideFinish } from '@/game/entities/enemies/TideFinish';
+import { simplifyWaitingParts } from '@/game/entities/enemies/TideDetail';
+import { TideRig } from '@/game/entities/enemies/TideRig';
 import { Cockpit } from '@/game/entities/mech/Cockpit';
-import { isKestrel, KestrelModels, unitName } from '@/game/entities/mech/KestrelRig';
+import { KestrelModels } from '@/game/entities/mech/KestrelRig';
+import { PLAYER_MECH_CATALOG, type PlayerMechSpec } from '@/game/entities/mech/PlayerMechCatalog';
+import { resolvePlayerMechId, type PlayerMechId } from '@/types/mech';
 import { InspectionStage } from '@/game/rendering/InspectionStage';
 import { PlayerMechProxy } from '@/game/entities/player/PlayerMechProxy';
 import { InputManager } from '@/game/input/InputManager';
+import { HuntScene } from '@/game/hunt/HuntScene';
+import {
+  HuntMission,
+  BASE,
+  waveRadius,
+  cinematic,
+  FLIGHT_SECONDS,
+  type HuntInfo,
+  type HuntAction,
+  type HuntPhase,
+  type HuntPilot,
+} from '@/game/hunt/HuntMission';
 import { RemotePilot } from '@/game/net/RemotePilot';
 import type { Room, RoomEnd } from '@/game/net/Room';
 import { enterRoom, openRoom } from '@/game/net/roomService';
@@ -41,6 +52,7 @@ import { Renderer } from '@/game/rendering/Renderer';
 import { ShaderRegistry } from '@/game/shaders/ShaderRegistry';
 import { GSAPTimelineRegistry } from '@/game/systems/animation/GSAPTimelineRegistry';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
+import { radarContacts } from '@/game/systems/combat/MechAbilities';
 import { spreadFor } from '@/game/systems/combat/Minigun';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
 import { INITIAL_DEFENSE } from '@/game/systems/combat/EnemyAttacks';
@@ -75,6 +87,7 @@ import type {
 import { createLogger } from '@/utils/logger';
 
 export interface EngineSettingsPayload extends WorldSettings {
+  readonly mechId?: PlayerMechId;
   readonly gpuPreference?: GraphicsPowerPreference;
   readonly qualityPreset: QualityPresetName;
   readonly resolutionScale: number;
@@ -127,15 +140,27 @@ export class GameEngine {
   private lastTargetKey = '';
   private lastSectorKey = '';
   private currentSector: CombatSectorInfo | null = null;
-  private readonly hangarFinishes: LegionFinish[] = [];
+  private readonly hangarFinishes: TideFinish[] = [];
   private playerMech: PlayerMechProxy | null = null;
   private playerModels: KestrelModels | null = null;
+  private readonly loadedMechModels = new Map<MechId, KestrelModels>();
+  private cabinScene: THREE.Group | null = null;
+  private activeMechId: MechId = 'q07';
+  private mechSwitchSeq = 0;
   private cockpit: Cockpit | null = null;
   private enemyRegistry: EnemyRegistry | null = null;
   private readonly enemyUnits: EnemyUnit[] = [];
   private gameLoop: GameLoop | null = null;
 
   private mode: BattleMode = 'patrol';
+  private hunt: HuntMission | null = null;
+  private huntScene: HuntScene | null = null;
+  private huntPilots: HuntPilot[] = [];
+  private huntSend = 0;
+  private huntConsole = false;
+  private huntPhase: HuntPhase = 'search';
+  private huntAlarm = 0;
+  private huntFlight = 0;
   private siege: SiegeBattle | null = null;
   private readonly tracker = new SquadTracker();
   private readonly fieldBattery = new FieldBattery();
@@ -148,10 +173,10 @@ export class GameEngine {
   private readonly remotePilots = new Map<number, RemotePilot>();
   private inCoopBattle = false;
   private battle = 0;
-  private legionTick = 0;
-  private lastRemoteLegionTick = -1;
+  private tideTick = 0;
+  private lastRemoteTideTick = -1;
   private stateSendAccum = 0;
-  private legionSendAccum = 0;
+  private tideSendAccum = 0;
   private hullSyncAccum = 0;
   private fieldRepair = false;
   private beforeUnloadHandler: (() => void) | null = null;
@@ -167,6 +192,21 @@ export class GameEngine {
   constructor(container: HTMLElement, initialSettings: EngineSettingsPayload) {
     this.container = container;
     this.settings = { ...initialSettings };
+    const urlMech =
+      typeof globalThis.location?.search === 'string'
+        ? new URLSearchParams(globalThis.location.search).get('mech')
+        : null;
+    this.activeMechId = urlMech
+      ? resolvePlayerMechId(urlMech)
+      : resolvePlayerMechId(initialSettings.mechId);
+  }
+
+  get currentMechId(): MechId {
+    return this.activeMechId;
+  }
+
+  get currentMechSpec(): PlayerMechSpec {
+    return PLAYER_MECH_CATALOG[this.activeMechId];
   }
 
   get currentPhase(): GamePhase {
@@ -201,9 +241,23 @@ export class GameEngine {
     return this.siege?.info ?? null;
   }
 
+  get huntInfo(): HuntInfo | null {
+    if (!this.hunt || !this.playerMech) return null;
+    return this.hunt.info(
+      this.playerMech.getPositionSnapshot(),
+      this.room?.selfId ?? 0,
+      !this.engagement?.incoming.disabled,
+      this.huntConsole,
+    );
+  }
+
+  private get inCutscene(): boolean {
+    return !!this.hunt && cinematic(this.hunt.state.phase);
+  }
+
   /** Whether the battle goes on while the local pilot is knocked out. */
   private get persistent(): boolean {
-    return this.inCoopBattle || this.mode === 'siege';
+    return this.inCoopBattle || this.mode !== 'patrol';
   }
 
   get roomState(): CoopRoomState {
@@ -303,31 +357,32 @@ export class GameEngine {
       this.telemetry = new DebugTelemetry();
       this.enemyRegistry = new EnemyRegistry();
 
-      this.emitLoadingProgress(0.84, 'HANGAR', 'Loading ' + unitName + ' and Legion combat assets');
-      const [models, cabin, ...legionGltfs] = await Promise.all([
-        KestrelModels.load(this.assetManager),
+      const initialSpec = PLAYER_MECH_CATALOG[this.activeMechId];
+      this.emitLoadingProgress(
+        0.84,
+        'HANGAR',
+        `Loading ${initialSpec.code} ${initialSpec.name} and Tide combat assets`,
+      );
+      const [models, cabin, ...tideGltfs] = await Promise.all([
+        this.loadMechModels(this.activeMechId),
         Cockpit.load(this.assetManager),
-        ...LEGION_UNIT_IDS.map((id) => this.assetManager!.loadGLTF(LEGION_CATALOG[id].url)),
+        ...TIDE_UNIT_IDS.map((id) => this.assetManager!.loadGLTF(TIDE_CATALOG[id].url)),
       ]);
       if (this.disposed) return;
-      this.playerModels = models;
+      this.cabinScene = cabin;
 
-      const legionScenes = {} as Record<LegionUnitId, THREE.Group>;
-      const inspectionLegionRigs: Partial<Record<LegionUnitId, LegionRig>> = {};
-      LEGION_UNIT_IDS.forEach((id, idx) => {
-        const loadedScene = legionGltfs[idx]!.scene;
-        legionScenes[id] = loadedScene;
-        const rig = new LegionRig(loadedScene.clone());
-        this.hangarFinishes.push(new LegionFinish(rig.meshes));
-        inspectionLegionRigs[id] = rig;
+      const tideScenes = {} as Record<TideUnitId, THREE.Group>;
+      const inspectionTideRigs: Partial<Record<TideUnitId, TideRig>> = {};
+      TIDE_UNIT_IDS.forEach((id, idx) => {
+        const loadedScene = tideGltfs[idx]!.scene;
+        tideScenes[id] = loadedScene;
+        const rig = new TideRig(loadedScene.clone());
+        this.hangarFinishes.push(new TideFinish(rig.meshes));
+        inspectionTideRigs[id] = rig;
       });
 
-      this.emitLoadingProgress(0.94, 'SANDBOX', 'Preparing inspection stage and Legion squad');
-      this.inspection = new InspectionStage(
-        this.renderer,
-        models.duplicate(),
-        inspectionLegionRigs,
-      );
+      this.emitLoadingProgress(0.94, 'SANDBOX', 'Preparing inspection stage and Tide squad');
+      this.inspection = new InspectionStage(this.renderer, models.duplicate(), inspectionTideRigs);
       this.scene.environment = this.inspection.environment;
       this.terrain = new SandboxTerrain(this.scene, this.physicsWorld, this.weather);
       this.environment = new SandboxEnvironment(this.scene, this.physicsWorld, this.terrain);
@@ -367,7 +422,10 @@ export class GameEngine {
             this.events.emit('combat:defense', status);
             if (this.inCoopBattle) this.publishRoomState();
           },
-          onEnemyShot: (muzzle, weight) => this.battleAudio?.legionShot(muzzle, weight),
+          onEnemyShot: (muzzle, weight) => {
+            if (weight === GUN_WEIGHT.squall) this.battleAudio?.squallLaunch(muzzle);
+            else this.battleAudio?.tideShot(muzzle, weight);
+          },
           onNearMiss: (at) => this.battleAudio?.flyby(at),
           onIncomingImpact: (at, damage, weight) => {
             if (damage > 0) {
@@ -445,43 +503,10 @@ export class GameEngine {
           struck ?? (impact.surface === 'steel' ? 'metal' : 'dirt'),
         );
       };
-      this.playerMech = new PlayerMechProxy(
-        this.scene,
-        this.physicsWorld,
-        this.inputManager,
-        this.cameraController,
-        models,
-        (contact) => this.terrain?.plant(contact),
-        this.movementAudio,
-        this.artillerySystem,
-      );
-      this.artillerySystem.setExcludeBody(this.playerMech.getExcludeRigidBody());
-      this.engagement.incoming.setLocalBodyHandle(this.playerMech.getExcludeRigidBody()?.handle);
-      this.engagement.incoming.setRemoteHitResolver((handle) => {
-        for (const [seatId, remote] of this.remotePilots) {
-          if (remote.ownsBody(handle)) return seatId;
-        }
-        return null;
-      });
-
-      this.engagement.incoming.listener = this.playerMech.object3D.position;
-      this.postProcessing.setShockFronts(this.artillerySystem.effects.shocks);
-
-      this.spawnLegionSquadron(legionScenes);
+      this.mountPlayerMech(initialSpec, models);
+      this.spawnTideSquadron(tideScenes);
       this.siege = this.createSiege();
 
-      this.cameraController.setTarget(this.playerMech);
-      this.cockpit = new Cockpit(cabin, {
-        weather: this.weather,
-        scene: this.scene,
-        camera: this.cameraController.camera,
-        view: this.cameraController.cockpitMode,
-        mech: this.playerMech,
-        enemies: this.enemyRegistry,
-        input: this.inputManager,
-        physics: this.physicsWorld,
-        events: this.events,
-      });
       this.applySettings(this.settings);
 
       this.setupResizeListeners();
@@ -501,6 +526,7 @@ export class GameEngine {
       this.gameLoop.setPaused(true);
 
       this.emitLoadingProgress(1.0, 'READY', 'All combat foundation subsystems nominal');
+      this.events.emit('mech:changed', { mechId: this.activeMechId });
       this.transitionPhase('menu');
       this.logger.info('GameEngine initialized cleanly.');
     } catch (err) {
@@ -522,7 +548,7 @@ export class GameEngine {
     }
     this.leaveRoom();
     this.roomClosedReason = null;
-    const mech: MechId = isKestrel ? 'q07' : 'm1a4';
+    const mech = this.activeMechId;
     const { room, code } = await openRoom(name, mech, () => this.inCoopBattle);
     if (this.disposed) {
       room.leave();
@@ -539,7 +565,7 @@ export class GameEngine {
     this.leaveRoom();
     this.roomClosedReason = null;
     const normalized = code.trim().toUpperCase();
-    const mech: MechId = isKestrel ? 'q07' : 'm1a4';
+    const mech = this.activeMechId;
     const fallbackController = signal ? null : new AbortController();
     const room = await enterRoom(normalized, name, mech, signal ?? fallbackController!.signal);
     if (this.disposed) {
@@ -584,12 +610,16 @@ export class GameEngine {
     }
   }
 
-  /** Free roam: the whole valley, with the Legion garrison at its posts. */
+  /** Free roam: the whole valley, with the Tide garrison at its posts. */
   enterSandbox(): void {
     this.enterBattle('patrol');
   }
 
-  /** The main battle: hold the fortress against an army that comes in waves. */
+  startHunt(): void {
+    this.enterBattle('hunt');
+  }
+
+  /** Hold the fortress against an army that comes in waves. */
   startSiege(): void {
     this.enterBattle('siege');
   }
@@ -618,6 +648,7 @@ export class GameEngine {
   }
 
   private suspendGameplay(): void {
+    this.huntConsole = false;
     if (!this.inCoopBattle) {
       this.gameLoop?.setPaused(true);
       this.gsapRegistry?.pauseAll();
@@ -632,7 +663,7 @@ export class GameEngine {
       return;
     }
     this.gameLoop?.setPaused(false);
-    this.inputManager?.setGameplayEnabled(true);
+    this.inputManager?.setGameplayEnabled(!this.inCutscene);
     if (this.cameraController?.activeMode === 'debug-orbit') {
       this.cameraController.setOrbitInteractionEnabled(true);
     }
@@ -701,7 +732,7 @@ export class GameEngine {
     this.applyWorldReset(this.inCoopBattle ? (this.room?.selfId ?? 0) : 0);
     if (this.inCoopBattle && this.room?.isHost) {
       this.battle += 1;
-      this.legionTick = 0;
+      this.tideTick = 0;
       this.room.send({ t: 'reset', battle: this.battle, mode: this.mode });
     }
   }
@@ -714,15 +745,24 @@ export class GameEngine {
     this.placePlayer(seat);
     this.artillerySystem?.reset();
     this.environment?.resetDynamicProps();
-    // Free roam starts behind shut doors. In a siege the godown just stands open.
-    this.environment?.godown.muster(this.mode === 'patrol');
+    this.environment?.godown.muster(this.mode !== 'siege');
     this.terrain?.reset();
     this.enemyUnits.forEach((enemy, index) => {
       enemy.resetToSpawn();
-      if (index >= LEGION_DEPLOYMENTS.length) enemy.withdraw();
+      if (index >= TIDE_DEPLOYMENTS.length) enemy.withdraw();
     });
     this.tracker.reset();
     this.fieldBattery.reset();
+    this.huntScene?.dispose();
+    this.huntScene = null;
+    this.hunt = null;
+    this.huntPilots = [];
+    this.huntPhase = 'search';
+    this.huntConsole = false;
+    this.huntAlarm = this.huntFlight = this.huntSend = 0;
+    if (this.mode === 'hunt' && (!this.inCoopBattle || this.room?.isHost)) this.createHunt();
+    if (this.phase === 'playing') this.inputManager?.setGameplayEnabled(true);
+    this.events.emit('hunt:changed', this.huntInfo);
     this.siegeSendAccum = 0;
     if (this.mode === 'siege') this.siege?.start(this.inCoopBattle && !this.room?.isHost);
     else {
@@ -865,6 +905,8 @@ export class GameEngine {
     this.inspection = null;
     for (const finish of this.hangarFinishes) finish.dispose();
     this.hangarFinishes.length = 0;
+    this.huntScene?.dispose();
+    this.huntScene = null;
     this.siege?.dispose();
     this.siege = null;
     this.engagement?.dispose();
@@ -880,6 +922,8 @@ export class GameEngine {
     this.enemyRegistry = null;
     this.enemyUnits.length = 0;
     this.playerModels = null;
+    this.loadedMechModels.clear();
+    this.cabinScene = null;
 
     this.environment?.dispose();
     this.environment = null;
@@ -927,17 +971,18 @@ export class GameEngine {
       return;
     }
     const startMs = performance.now();
+    if (this.inCutscene) return;
 
     const downed = Boolean(this.engagement?.incoming.disabled);
+    this.playerMech.setDowned(downed);
     if (!this.persistent && downed) {
       this.engagement?.fixedUpdate(fixedDt);
       return;
     }
-    if (this.persistent) {
-      this.playerMech.setDowned(downed);
-    }
     this.playerMech.fixedUpdate(fixedDt);
-    this.artillerySystem?.fixedUpdate(fixedDt);
+    const { ability } = this.playerMech;
+    this.engagement?.incoming.applyAbility(ability, fixedDt);
+    this.artillerySystem?.fixedUpdate(fixedDt, ability.active('brawler') ? 2 : 1);
     for (const enemy of this.enemyRegistry?.getAll() ?? []) {
       enemy.fixedUpdate?.(fixedDt);
     }
@@ -997,16 +1042,48 @@ export class GameEngine {
       );
       this.events.emit('reticle:updated', reticle);
     }
+    if (this.hunt) {
+      this.updateHunt(dt);
+      const { gunner } = this.hunt.state;
+      const rig =
+        gunner === (this.room?.selfId ?? 0)
+          ? this.playerMech?.models.rig
+          : this.remotePilots.get(gunner)?.artilleryRig;
+      this.huntScene?.update(this.hunt.state, dt, this.cameraController.camera, rig);
+    }
     this.listen(dt);
-    this.cockpit?.update(dt, this.cameraController.activeMode === 'cockpit');
+    const zoom = this.cameraController.scopeZoom;
+    this.cockpit?.update(
+      dt,
+      this.cameraController.activeMode === 'cockpit' && !zoom && !this.inCutscene,
+    );
     simplifyWaitingParts();
     this.targetScanTimer -= dt;
     if (this.engagement && this.targetScanTimer <= 0) {
       this.targetScanTimer = 0.1;
-      this.publishTarget(this.engagement.findTarget(this.cameraController.camera));
+      this.publishTarget(
+        this.engagement.findTarget(
+          this.cameraController.camera,
+          this.currentMechSpec.optics.sensorRangeMeters,
+        ),
+      );
       this.refreshSector();
-      if (this.mode === 'patrol' && this.playerMech) {
+      if (this.playerMech?.ability.active('scout')) {
+        this.events.emit(
+          'combat:radar',
+          radarContacts(
+            this.enemyUnits,
+            this.playerMech.object3D.position,
+            this.cameraController.yawRadians,
+            this.playerMech.spec.optics.sensorRangeMeters,
+          ),
+        );
+      }
+      if (this.mode !== 'siege' && this.playerMech) {
+        const hunt = this.huntInfo;
+        if (hunt) this.events.emit('hunt:changed', hunt);
         this.events.emit('patrol:map', {
+          hunt: hunt ?? undefined,
           position: this.playerMech.getPositionSnapshot(),
           heading: -THREE.MathUtils.radToDeg(this.cameraController.yawRadians),
           allies: [...this.remotePilots.values()]
@@ -1018,7 +1095,7 @@ export class GameEngine {
         });
       }
       const eye = this.cameraController.camera.position;
-      for (const enemy of this.enemyUnits) enemy.viewFrom(eye);
+      for (const enemy of this.enemyUnits) enemy.viewFrom(eye, zoom || 1);
     }
 
     if (this.lighting && this.playerMech) {
@@ -1050,6 +1127,13 @@ export class GameEngine {
       this.inspection.render(time.rawDeltaSeconds);
     } else {
       const camera = this.cameraController.camera;
+      const thermal = !this.inCutscene && this.cameraController.thermalActive;
+      const fog = this.lighting?.fog;
+      const density = fog?.density ?? 0;
+      // Extend both the visible scenery and the culling range for this pass only.
+      if (fog && this.cameraController.scopeZoom)
+        fog.density = Math.min(density, thermal ? 0.001 : 0.0017);
+      if (fog && this.inCutscene) fog.density = 0.00085;
       if (this.environment && this.lighting && this.playerMech && this.renderer) {
         const { view } = this.environment;
         view.update(
@@ -1058,11 +1142,19 @@ export class GameEngine {
           this.lighting.fog.density,
           this.renderer.height * this.renderer.effectivePixelRatio,
         );
-        for (const enemy of this.enemyUnits) enemy.prepareRender(view);
+        for (const enemy of this.enemyUnits) enemy.prepareRender(view, thermal);
         this.lighting.prepareShadows(this.gameLoop?.isPaused ? 0 : time.rawDeltaSeconds);
       }
       updateWorldRoots(this.scene);
-      this.postProcessing.render(this.scene, camera);
+      const hull = this.playerMech?.object3D;
+      const showHull = hull?.visible ?? true;
+      if (hull && this.cameraController.scopeZoom && !this.inCutscene) hull.visible = false;
+      try {
+        this.postProcessing.render(this.scene, camera, thermal);
+      } finally {
+        if (fog) fog.density = density;
+        if (hull) hull.visible = showHull;
+      }
       if (this.renderer && !this.gameLoop?.isPaused)
         this.qualityManager?.trackFrame(
           time.rawDeltaSeconds * 1000,
@@ -1086,6 +1178,13 @@ export class GameEngine {
     if (!camera || !this.battleAudio) return;
     const { elements } = camera.matrixWorld;
     this.battleAudio.listen(camera.position, elements[0], elements[2]);
+    const active = this.phase === 'playing';
+    const sheltered =
+      this.cameraController?.activeMode === 'cockpit' ||
+      Boolean(
+        this.terrain?.cover.roofAbove(camera.position.x, camera.position.y, camera.position.z),
+      );
+    this.battleAudio.setWeather(active ? this.weather.uniforms.uRain.value : 0, sheltered);
     this.battleAudio.update(dt);
   }
 
@@ -1110,7 +1209,7 @@ export class GameEngine {
 
   private refreshSector(): void {
     const pos = this.playerMech?.getPositionSnapshot();
-    const sector = pos && this.mode === 'patrol' ? resolveCombatSector(pos, this.enemyUnits) : null;
+    const sector = pos && this.mode !== 'siege' ? resolveCombatSector(pos, this.enemyUnits) : null;
     const key = sector ? `${sector.area}:${sector.threat}:${sector.remaining}/${sector.total}` : '';
     if (key === this.lastSectorKey) return;
     this.lastSectorKey = key;
@@ -1123,6 +1222,14 @@ export class GameEngine {
       return;
     }
 
+    if (this.huntConsole || this.inCutscene) return;
+    if (this.hunt && !this.engagement?.incoming.disabled) {
+      if (this.inputManager.isKeyPressed('KeyG')) this.huntOrder({ kind: 'scan' });
+      if (this.inputManager.isKeyPressed('KeyB') && this.huntInfo?.canFire) {
+        this.setHuntConsole(true);
+        return;
+      }
+    }
     if (this.inputManager.isActionPressed('pause', true)) {
       this.pause();
       return;
@@ -1136,7 +1243,7 @@ export class GameEngine {
     if (this.inputManager.isActionPressed('toggleCockpit')) {
       this.toggleCockpit();
     }
-    if (this.mode === 'patrol' && this.inputManager.isActionPressed('toggleMap')) {
+    if (this.mode !== 'siege' && this.inputManager.isActionPressed('toggleMap')) {
       this.events.emit('patrol:toggleMap', undefined);
     }
     if (this.inputManager.isActionPressed('toggleTime')) {
@@ -1253,7 +1360,7 @@ export class GameEngine {
     }
   }
 
-  private spawnLegionSquadron(scenes: Record<LegionUnitId, THREE.Group>): void {
+  private spawnTideSquadron(scenes: Record<TideUnitId, THREE.Group>): void {
     if (!this.scene || !this.physicsWorld || !this.enemyRegistry || !this.playerMech) {
       return;
     }
@@ -1263,12 +1370,12 @@ export class GameEngine {
       ...{ unit, threat: 'standard' as const, area: 'Vesper Crossing' },
       cfg: { instanceId: `reserve-${unit}-${i}`, spawn: { x: 8, y: 0, z: -60 - i * 6 } },
     }));
-    for (const item of [...LEGION_DEPLOYMENTS, ...reserves]) {
+    for (const item of [...TIDE_DEPLOYMENTS, ...reserves]) {
       const entity = new EnemyUnit(
         this.scene,
         this.physicsWorld,
         scenes[item.unit].clone(),
-        { ...item.cfg, spec: LEGION_CATALOG[item.unit], threat: item.threat, area: item.area },
+        { ...item.cfg, spec: TIDE_CATALOG[item.unit], threat: item.threat, area: item.area },
         (from) => this.getNearestLivingPlayer(from),
         (worldPos, massKg) => {
           this.battleAudio?.footstep(worldPos, massKg);
@@ -1278,7 +1385,7 @@ export class GameEngine {
       this.enemyUnits.push(entity);
       this.enemyRegistry.register(entity);
       this.engagement?.register(entity);
-      if (this.enemyUnits.length > LEGION_DEPLOYMENTS.length) entity.withdraw();
+      if (this.enemyUnits.length > TIDE_DEPLOYMENTS.length) entity.withdraw();
     }
   }
 
@@ -1354,17 +1461,125 @@ export class GameEngine {
     const { siege } = this;
     if (!siege) return;
     const squad = this.musterSquad(dt);
+    if (this.hunt && (!this.room || this.room.isHost)) {
+      this.huntPilots = squad.pilots.map(({ seat, position }) => ({
+        seat,
+        position,
+        heavy:
+          (seat === 0 ? this.activeMechId : this.remotePilots.get(seat)?.pilot.mech) ===
+          'juggernaut',
+      }));
+    }
     // In co-op each pilot owns their hull, including repairs away from the fortress.
     this.fieldRepair =
-      this.mode === 'patrol' &&
+      this.mode !== 'siege' &&
       !!squad.self &&
       onServicePad(squad.self.position) &&
       !!this.engagement?.incoming.repair(14 * dt);
-    if (this.mode === 'patrol' && (!this.inCoopBattle || this.room?.isHost))
+    if (this.mode !== 'siege' && (!this.inCoopBattle || this.room?.isHost))
       this.fieldBattery.step(dt, this.enemyUnits, squad.pilots, (gun, at) =>
         siege.bombard(gun, at),
       );
     siege.fixedUpdate(dt, squad);
+  }
+
+  private createHunt(site?: number) {
+    this.hunt = new HuntMission(site);
+    if (this.scene && this.physicsWorld && this.assetManager)
+      this.huntScene = new HuntScene(
+        this.scene,
+        this.hunt.state.site,
+        this.physicsWorld,
+        this.assetManager,
+      );
+  }
+
+  setHuntConsole(open: boolean) {
+    if (open && (this.phase !== 'playing' || !this.huntInfo?.canFire)) return;
+    this.huntConsole = open;
+    this.inputManager?.resetAllInputs();
+    this.inputManager?.setGameplayEnabled(!open && this.phase === 'playing' && !this.inCutscene);
+    this.events.emit('hunt:changed', this.huntInfo);
+  }
+
+  fireBastion(east: number, north: number) {
+    const info = this.huntInfo;
+    if (
+      !this.huntConsole ||
+      !info?.canFire ||
+      info.grid?.east !== east ||
+      info.grid.north !== north
+    )
+      return false;
+    this.huntOrder({ kind: 'fire', east, north });
+    this.setHuntConsole(false);
+    return true;
+  }
+
+  private huntOrder(action: HuntAction) {
+    if (!this.hunt) return;
+    if (this.room && !this.room.isHost) this.room.send({ t: 'order', battle: this.battle, action });
+    else this.hunt.order(0, action, this.huntPilots);
+  }
+
+  private updateHunt(dt: number) {
+    if (!this.hunt || !this.cameraController) return;
+    const s = this.hunt.state;
+    const host = !this.room || this.room.isHost;
+    if (host) this.hunt.step(dt, this.huntPilots);
+    else if (s.phase === 'strike' || s.phase === 'nuke') s.flight += dt;
+    const changed = s.phase !== this.huntPhase;
+    this.huntPhase = s.phase;
+    this.huntSend -= dt;
+    if (this.room?.isHost && (changed || (this.huntSend <= 0 && this.phase !== 'debrief'))) {
+      this.huntSend = 0.25;
+      this.room.send({ t: 'hunt', battle: this.battle, s });
+    }
+    if (this.huntConsole && !this.huntInfo?.canFire) this.setHuntConsole(false);
+    const alarm =
+      s.remaining <= 10
+        ? 3
+        : s.remaining <= 60
+          ? 2
+          : s.phase === 'charging' || s.phase === 'linked'
+            ? 1
+            : 0;
+    if (alarm > this.huntAlarm || (changed && s.phase === 'nuke')) this.battleAudio?.siren();
+    this.huntAlarm = alarm;
+    if (changed) {
+      if (this.inCutscene) {
+        this.inputManager?.setGameplayEnabled(false);
+        this.setCameraMode('third-person');
+        this.movementAudio?.stopContinuous();
+      }
+      this.events.emit('hunt:changed', this.huntInfo);
+      if (s.phase === 'won' || s.phase === 'lost') this.debrief();
+    }
+    if (this.huntFlight < 0.85 && s.flight >= 0.85) this.battleAudio?.missionBlast(2);
+    if (this.huntFlight < FLIGHT_SECONDS && s.flight >= FLIGHT_SECONDS)
+      this.battleAudio?.missionBlast(s.phase === 'nuke' ? 6 : 3);
+    if (
+      (s.phase === 'nuke' || s.phase === 'lost') &&
+      waveRadius(s.flight) > waveRadius(this.huntFlight)
+    ) {
+      const radius = waveRadius(s.flight);
+      const previous = this.huntFlight < FLIGHT_SECONDS ? -1 : waveRadius(this.huntFlight);
+      const reached = (p: Vector3Snapshot) => {
+        const distance = Math.hypot(p.x - BASE.x, p.z - BASE.z);
+        return distance > previous && distance <= radius;
+      };
+      const player = this.playerMech?.object3D.position;
+      if (player && reached(player)) this.engagement?.incoming.hurt(10000, player, 3);
+      if (host)
+        for (const unit of this.enemyUnits) {
+          if (unit.active && reached(unit.position))
+            unit.takeDamage(
+              unit.currentIntegrity,
+              new THREE.Vector3(unit.position.x - BASE.x, 3, unit.position.z - BASE.z).normalize(),
+            );
+        }
+    }
+    this.huntFlight = s.flight;
   }
 
   /** The battle is decided: the pilot lets go of the controls, the valley lives on. */
@@ -1482,10 +1697,10 @@ export class GameEngine {
   private teardownCoopBattle(): void {
     this.inCoopBattle = false;
     this.battle = 0;
-    this.legionTick = 0;
-    this.lastRemoteLegionTick = -1;
+    this.tideTick = 0;
+    this.lastRemoteTideTick = -1;
     this.stateSendAccum = 0;
-    this.legionSendAccum = 0;
+    this.tideSendAccum = 0;
     this.hullSyncAccum = 0;
     for (const remote of this.remotePilots.values()) {
       remote.dispose();
@@ -1500,10 +1715,10 @@ export class GameEngine {
   private enterCoopBattle(battle: number, isGuest: boolean): void {
     this.inCoopBattle = true;
     this.battle = battle;
-    this.legionTick = 0;
-    this.lastRemoteLegionTick = -1;
+    this.tideTick = 0;
+    this.lastRemoteTideTick = -1;
     this.stateSendAccum = 0;
-    this.legionSendAccum = 0;
+    this.tideSendAccum = 0;
     this.hullSyncAccum = 0;
     this.engagement?.incoming.setCoop(true);
     for (const enemy of this.enemyUnits) {
@@ -1552,7 +1767,7 @@ export class GameEngine {
     this.remotePilots.set(id, remote);
   }
 
-  private snapshotLegionUnits(): UnitState[] {
+  private snapshotTideUnits(): UnitState[] {
     return this.enemyUnits.map((unit) => unit.networkState());
   }
 
@@ -1580,16 +1795,16 @@ export class GameEngine {
     }
 
     if (this.room.isHost) {
-      this.legionSendAccum += dt;
-      if (this.legionSendAccum >= 0.08) {
-        this.legionSendAccum %= 0.08;
-        this.legionTick += 1;
+      this.tideSendAccum += dt;
+      if (this.tideSendAccum >= 0.08) {
+        this.tideSendAccum %= 0.08;
+        this.tideTick += 1;
         this.room.send(
           {
-            t: 'legion',
+            t: 'tide',
             battle: this.battle,
-            tick: this.legionTick,
-            units: this.snapshotLegionUnits(),
+            tick: this.tideTick,
+            units: this.snapshotTideUnits(),
           },
           true,
         );
@@ -1618,11 +1833,13 @@ export class GameEngine {
       case 'ready':
         if (this.room.isHost && this.inCoopBattle) {
           this.room.sendTo(from, { t: 'start', battle: this.battle, mode: this.mode });
+          if (this.hunt)
+            this.room.sendTo(from, { t: 'hunt', battle: this.battle, s: this.hunt.state });
           this.room.sendTo(from, {
-            t: 'legion',
+            t: 'tide',
             battle: this.battle,
-            tick: this.legionTick,
-            units: this.snapshotLegionUnits(),
+            tick: this.tideTick,
+            units: this.snapshotTideUnits(),
           });
         }
         return;
@@ -1642,8 +1859,8 @@ export class GameEngine {
           return;
         }
         this.battle = msg.battle;
-        this.legionTick = 0;
-        this.lastRemoteLegionTick = -1;
+        this.tideTick = 0;
+        this.lastRemoteTideTick = -1;
         this.applyWorldReset(this.room.selfId);
         if (this.phase === 'debrief') this.resume();
         return;
@@ -1654,6 +1871,18 @@ export class GameEngine {
     if (!this.inCoopBattle || msg.battle !== this.battle) return;
 
     switch (msg.t) {
+      case 'hunt':
+        if (this.room.isHost || this.mode !== 'hunt') return;
+        if (!this.hunt) this.createHunt(msg.s.site);
+        if (this.hunt && this.hunt.state.site === msg.s.site)
+          Object.assign(this.hunt.state, msg.s, {
+            flight: Math.max(this.huntFlight, msg.s.flight),
+          });
+        return;
+      case 'order':
+        if (this.room.isHost && this.hunt?.order(from, msg.action, this.huntPilots))
+          this.huntSend = 0;
+        return;
       case 'state': {
         this.remotePilots.get(from)?.receive(msg.s, msg.at, performance.now());
         break;
@@ -1662,7 +1891,14 @@ export class GameEngine {
         this.remotePilots.get(from)?.fired();
         const origin = new THREE.Vector3(...msg.p);
         const dir = new THREE.Vector3(...msg.d);
-        this.artillerySystem?.fire(origin, dir, { x: msg.v[0], y: msg.v[1], z: msg.v[2] }, from);
+        const remoteMech = this.remotePilots.get(from)?.pilot.mech ?? 'q07';
+        this.artillerySystem?.fire(
+          origin,
+          dir,
+          { x: msg.v[0], y: msg.v[1], z: msg.v[2] },
+          from,
+          PLAYER_MECH_CATALOG[remoteMech].weapon,
+        );
         this.battleAudio?.allyCannon(origin);
         break;
       }
@@ -1689,7 +1925,9 @@ export class GameEngine {
           unit?.rigidBody,
           unit?.awareness.pulseSpeed,
           unit?.awareness.weight,
-          unit?.getMuzzlePosition(new THREE.Vector3()),
+          unit?.spec.id === 'squall'
+            ? unit.rig.nextRocketOrigin(new THREE.Vector3())
+            : unit?.getMuzzlePosition(new THREE.Vector3()),
         );
         break;
       }
@@ -1712,9 +1950,9 @@ export class GameEngine {
         );
         break;
       }
-      case 'legion': {
-        if (this.room.isHost || msg.tick <= this.lastRemoteLegionTick) return;
-        this.lastRemoteLegionTick = msg.tick;
+      case 'tide': {
+        if (this.room.isHost || msg.tick <= this.lastRemoteTideTick) return;
+        this.lastRemoteTideTick = msg.tick;
         let newlyDestroyed = false;
         msg.units.forEach((u, index) => {
           if (this.enemyUnits[index]?.applyNetworkState(u)) newlyDestroyed = true;
@@ -1727,5 +1965,97 @@ export class GameEngine {
 
   private publishRoomState(): void {
     this.events.emit('room:changed', this.roomState);
+  }
+
+  /** Switches the active playable chassis & class loadout while in the hangar. */
+  async selectMech(nextId: MechId): Promise<void> {
+    const targetId = resolvePlayerMechId(nextId);
+    if (!this.initialized || this.disposed || this.phase !== 'menu' || this.room) {
+      return;
+    }
+    if (targetId === this.activeMechId) {
+      return;
+    }
+    const seq = ++this.mechSwitchSeq;
+    const models = await this.loadMechModels(targetId);
+    if (this.disposed || this.phase !== 'menu' || this.room || seq !== this.mechSwitchSeq) {
+      return;
+    }
+    this.activeMechId = targetId;
+    const spec = PLAYER_MECH_CATALOG[targetId];
+    this.inspection?.setPlayerModels(models.duplicate());
+    this.mountPlayerMech(spec, models);
+    this.events.emit('mech:changed', { mechId: targetId });
+  }
+
+  private async loadMechModels(mechId: MechId): Promise<KestrelModels> {
+    const cached = this.loadedMechModels.get(mechId);
+    if (cached) return cached.duplicate();
+    const spec = PLAYER_MECH_CATALOG[mechId];
+    const loaded = await KestrelModels.load(
+      this.assetManager!,
+      spec.urls,
+      `${spec.code} ${spec.name}`,
+    );
+    this.loadedMechModels.set(mechId, loaded);
+    return loaded.duplicate();
+  }
+
+  private mountPlayerMech(spec: PlayerMechSpec, models: KestrelModels): void {
+    if (
+      !this.scene ||
+      !this.physicsWorld ||
+      !this.inputManager ||
+      !this.cameraController ||
+      !this.artillerySystem ||
+      !this.engagement ||
+      !this.enemyRegistry ||
+      !this.cabinScene
+    ) {
+      return;
+    }
+    this.cockpit?.dispose();
+    this.cockpit = null;
+    this.playerMech?.dispose();
+    this.playerMech = null;
+
+    this.playerModels = models;
+    this.playerMech = new PlayerMechProxy(
+      this.scene,
+      this.physicsWorld,
+      this.inputManager,
+      this.cameraController,
+      models,
+      (contact) => this.terrain?.plant(contact),
+      this.movementAudio ?? undefined,
+      this.artillerySystem,
+      spec,
+    );
+    this.artillerySystem.setExcludeBody(this.playerMech.getExcludeRigidBody());
+    this.engagement.incoming.setLocalBodyHandle(this.playerMech.getExcludeRigidBody()?.handle);
+    this.engagement.incoming.setDefenseProfile(spec.defense);
+    this.engagement.incoming.setRemoteHitResolver((handle) => {
+      for (const [seatId, remote] of this.remotePilots) {
+        if (remote.ownsBody(handle)) return seatId;
+      }
+      return null;
+    });
+    this.engagement.incoming.listener = this.playerMech.object3D.position;
+    this.postProcessing?.setShockFronts(this.artillerySystem.effects.shocks);
+
+    this.cameraController.setTarget(this.playerMech);
+    this.cockpit = new Cockpit(this.cabinScene, {
+      weather: this.weather,
+      scene: this.scene,
+      camera: this.cameraController.camera,
+      view: this.cameraController.cockpitMode,
+      mech: this.playerMech,
+      enemies: this.enemyRegistry,
+      input: this.inputManager,
+      physics: this.physicsWorld,
+      events: this.events,
+      chassisCode: spec.code,
+      topSpeedMps: spec.movement.boostSpeedMps,
+    });
   }
 }

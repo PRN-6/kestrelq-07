@@ -38,9 +38,9 @@ export const SOUNDS = {
   bulletMetal: { takes: ['bullet-metal-a', 'bullet-metal-b'], volume: 0.42 },
   ricochet: { takes: ['ricochet'], volume: 0.34 },
   hullHit: { takes: ['hull-hit'], volume: 0.95 },
-  legionGun: { takes: ['legion-gun'], volume: 0.8 },
-  legionCannon: { takes: ['legion-cannon'], volume: 0.95 },
-  skorpionLaunch: { takes: ['skorpion-launch', 'skorpion-launch-b'], volume: 0.94 },
+  tideGun: { takes: ['tide-gun'], volume: 0.8 },
+  tideCannon: { takes: ['tide-cannon'], volume: 0.95 },
+  squallLaunch: { takes: ['squall-launch', 'squall-launch-b'], volume: 0.94 },
   incoming: { takes: ['incoming', 'incoming-b'], volume: 0.82 },
   flyby: { takes: ['flyby'], volume: 0.6 },
   siren: { takes: ['siren'], volume: 0.55 },
@@ -48,6 +48,8 @@ export const SOUNDS = {
   horn: { takes: ['horn'], volume: 0.55 },
   door: { takes: ['door-roll'], volume: 0.6 },
   front: { takes: ['front-loop'], volume: 0.5, loop: true, category: 'ambience' },
+  rain: { takes: ['rain-loop'], volume: 0.52, loop: true, category: 'ambience' },
+  rainCover: { takes: ['rain-cover-loop'], volume: 0.42, loop: true, category: 'ambience' },
 } as const satisfies Record<string, SoundSpec>;
 
 export type SoundName = keyof typeof SOUNDS;

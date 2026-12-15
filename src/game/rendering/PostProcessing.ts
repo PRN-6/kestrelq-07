@@ -136,6 +136,24 @@ const SHAFT = /* glsl */ `
   }
 `;
 
+/** Cold terrain and hot active hulls. Works even when cinematic effects are disabled. */
+const THERMAL = /* glsl */ `
+  varying vec2 vUv;
+  uniform sampler2D tScene;
+  void main() {
+    vec4 sampleColor = texture2D(tScene, vUv);
+    float luma = max(0., dot(sampleColor.rgb, vec3(.2126, .7152, .0722)));
+    float level = sqrt(luma / (.38 + luma));
+    vec3 cold = mix(vec3(.003, .008, .019), vec3(.19, .28, .36), level);
+    // Keep hot rocket streaks and flashes visible against the cold landscape.
+    float flare = smoothstep(.85, 2.5, sampleColor.r - sampleColor.b);
+    float heat = max(clamp(-sampleColor.a, 0., 1.), flare);
+    vec3 hot = mix(vec3(.85, .045, .005), vec3(1., .47, .035), smoothstep(.2, .72, heat));
+    hot = mix(hot, vec3(1., .98, .82), smoothstep(.62, .95, heat));
+    gl_FragColor = linearToOutputTexel(vec4(mix(cold, hot, smoothstep(.01, .24, heat)), 1.));
+  }
+`;
+
 const FINISH = /* glsl */ `
   #include <tonemapping_pars_fragment>
   varying vec2 vUv;
@@ -218,6 +236,7 @@ export class PostProcessing {
   private readonly grow: Stage;
   private readonly shaft: Stage;
   private readonly finish: Stage;
+  private readonly thermal: Stage;
   private readonly sunPoint = new THREE.Vector3();
   private readonly gaze = new THREE.Vector3();
 
@@ -278,6 +297,7 @@ export class PostProcessing {
       uStride: { value: 0 },
       uSeed: { value: false },
     });
+    this.thermal = quad(THERMAL, { tScene: { value: this.scene.texture } });
     this.finish = quad(FINISH, {
       tScene: { value: this.scene.texture },
       tShade: { value: this.shade[0].texture },
@@ -330,16 +350,20 @@ export class PostProcessing {
     this.glow.forEach((target, i) => target.setSize(...scaled(i + 1)));
   }
 
-  render(scene: THREE.Scene, camera: THREE.Camera): void {
+  render(scene: THREE.Scene, camera: THREE.Camera, thermal = false): void {
     if (this.disposed) return;
     const gl = this.renderer.instance;
     gl.info.reset();
-    if (!this.enabled || !(camera instanceof THREE.PerspectiveCamera)) {
+    if ((!this.enabled && !thermal) || !(camera instanceof THREE.PerspectiveCamera)) {
       this.renderer.render(scene, camera);
       return;
     }
     gl.setRenderTarget(this.scene);
     gl.render(scene, camera);
+    if (thermal) {
+      this.draw(gl, this.thermal, null);
+      return;
+    }
     const autoClear = gl.autoClear;
     gl.autoClear = false;
     this.drawShade(gl, camera);
@@ -365,7 +389,7 @@ export class PostProcessing {
       target.dispose();
     for (const stage of [
       ...[this.occlusion, this.soften, this.shrink],
-      ...[this.grow, this.shaft, this.finish],
+      ...[this.grow, this.shaft, this.finish, this.thermal],
     ]) {
       stage.material.dispose();
       stage.quad.dispose();

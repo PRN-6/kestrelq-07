@@ -190,7 +190,7 @@ export class PhysicsWorld {
     return { rigidBody, collider: lowerCollider };
   }
 
-  createLegionHullBody(
+  createTideHullBody(
     position: Vector3Snapshot,
     halfHeight: number,
     radius: number,

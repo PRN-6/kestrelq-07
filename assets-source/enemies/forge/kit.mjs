@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { MeshoptSimplifier } from 'three/examples/jsm/libs/meshopt_simplifier.module.js';
 
+export { MeshoptSimplifier };
 export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const { ShapeUtils, Vector2, Matrix4, Quaternion, Euler } = THREE;
 
@@ -25,6 +26,7 @@ export const PAINT = {
   COPPER: ['#a4673c', 0.36, 1.0],
   RUBBER: ['#0c0d0e', 0.86, 0.0],
   TEAL: ['#2c7772', 0.48, 0.2],
+  SIGNAL: ['#c66d22', 0.46, 0.18],
   CORE: ['#8ffff0', 0.2, 0.0],
 };
 for (const [name, [hex, rough, metal]] of Object.entries(PAINT)) {
@@ -203,7 +205,10 @@ export class Part {
    * Chamfered cross-sections strung along Z. A station is {z,x,y,w,h,c,top,bot}:
    * `top`/`bot` scale the width of the upper/lower edge for wedge profiles.
    */
-  loft(stations, { matrix, paint = PAINT.SHELL, bevel = 0.018, tess = this.tess, trim, belly } = {}) {
+  loft(
+    stations,
+    { matrix, paint = PAINT.SHELL, bevel = 0.018, tess = this.tess, trim, belly } = {},
+  ) {
     const s = new Shell();
     const ring = ({ z, x = 0, y = 0, w, h, top = 1, bot = 1, waist = 0.5 }, inset = 0) => {
       const a = w / 2 - inset,
@@ -642,7 +647,7 @@ export class Rig {
  * The baked shells are tessellated evenly so occlusion lands somewhere useful.
  * Afterwards every triangle that changes neither shape nor shading goes again.
  */
-function reduce(verts, index, error = 0.0016) {
+export function reduce(verts, index, error = 0.0016) {
   const n = verts.length;
   const pos = new Float32Array(n * 3),
     attr = new Float32Array(n * 8);

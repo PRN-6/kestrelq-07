@@ -2,25 +2,25 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import type { EnemyUnitEntity } from '@/game/entities/enemies/EnemyRegistry';
-import type { LegionUnitSpec } from '@/game/entities/enemies/LegionCatalog';
-import { LegionAwareness, type LegionTarget } from './LegionAwareness';
-import { LegionCollapse } from '@/game/entities/enemies/LegionCollapse';
+import type { TideUnitSpec } from '@/game/entities/enemies/TideCatalog';
+import { TideAwareness, type TideTarget } from './TideAwareness';
+import { TideCollapse } from '@/game/entities/enemies/TideCollapse';
 import type { UnitState } from '@/game/net/messages';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
 import type { WorldView } from '@/game/rendering/WorldView';
-import { LegionDetail } from '@/game/entities/enemies/LegionDetail';
-import { LegionFinish } from '@/game/entities/enemies/LegionFinish';
-import { LegionRig } from '@/game/entities/enemies/LegionRig';
+import { TideDetail } from '@/game/entities/enemies/TideDetail';
+import { TideFinish } from '@/game/entities/enemies/TideFinish';
+import { TideRig } from '@/game/entities/enemies/TideRig';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
-import { LegionLocomotionSystem } from '@/game/systems/locomotion/LegionLocomotionSystem';
+import { TideLocomotionSystem } from '@/game/systems/locomotion/TideLocomotionSystem';
 import { heightAt, randomStream } from '@/game/world/terrain/Valley';
 import type { EnemyThreatLevel, Vector3Snapshot } from '@/types/engine';
 import { clamp, damp, dampAngleRadians, radToDeg, wrapAngleRadians } from '@/utils/math';
 
 export interface EnemyUnitSpawnConfig {
   readonly instanceId: string;
-  readonly spec: LegionUnitSpec;
+  readonly spec: TideUnitSpec;
   readonly spawn: Vector3Snapshot;
   readonly initialYawRad?: number;
   readonly patrolPoints?: readonly Vector3Snapshot[];
@@ -35,7 +35,7 @@ export interface MarchOrders {
   /** Multiplies the walking speed. */
   pace: number;
   /** What to shoot at. Its coordinates may keep changing. */
-  target: LegionTarget | null;
+  target: TideTarget | null;
   /** Keeps walking while the gun charges. */
   shootOnMove: boolean;
   /** Turns the hull to the target instead of the way it walks. */
@@ -47,29 +47,29 @@ export interface MarchOrders {
 }
 
 const DODGE_SECONDS = 0.42;
-const DODGE_CHANCE: Partial<Record<LegionUnitSpec['id'], number>> = {
-  ameise: 0.25,
-  grauwolf: 0.34,
-  phonix: 0.46,
+const DODGE_CHANCE: Partial<Record<TideUnitSpec['id'], number>> = {
+  wisp: 0.25,
+  maul: 0.34,
+  stiletto: 0.46,
 };
 
 export class EnemyUnit implements EnemyUnitEntity {
   readonly id: string;
-  readonly faction = 'legion' as const;
-  readonly spec: LegionUnitSpec;
+  readonly faction = 'tide' as const;
+  readonly spec: TideUnitSpec;
   readonly threat: EnemyThreatLevel;
   readonly area: string;
-  readonly rig: LegionRig;
+  readonly rig: TideRig;
   readonly object3D: THREE.Group;
-  readonly finish: LegionFinish;
+  readonly finish: TideFinish;
   /** Fires once, when a destroyed machine's hull reaches the ground. */
   onCrash?: () => void;
-  readonly awareness: LegionAwareness;
-  onAttack?: (contact: LegionAwareness, source: RAPIER.RigidBody, muzzle: THREE.Vector3) => void;
+  readonly awareness: TideAwareness;
+  onAttack?: (contact: TideAwareness, source: RAPIER.RigidBody, muzzle: THREE.Vector3) => void;
 
   private readonly physicsWorld: PhysicsWorld;
   private readonly physicsBody: CreatedPhysicsBody;
-  private readonly locomotion: LegionLocomotionSystem;
+  private readonly locomotion: TideLocomotionSystem;
   private readonly patrolPoints: readonly Vector3Snapshot[];
   private readonly initialSpawn: Vector3Snapshot;
   private readonly initialYawRad: number;
@@ -95,6 +95,8 @@ export class EnemyUnit implements EnemyUnitEntity {
   private hasRemoteState = false;
 
   private yawRad = 0;
+  /** Heading at the previous physics step, so turns glide between steps like position does. */
+  private prevYawRad = 0;
   private yawRate = 0;
   private velocityX = 0;
   private velocityZ = 0;
@@ -112,8 +114,8 @@ export class EnemyUnit implements EnemyUnitEntity {
   private visualGroundY = 0;
   private readonly maxIntegrity: number;
   private integrity: number;
-  private collapse: LegionCollapse | null = null;
-  private readonly detail: LegionDetail;
+  private collapse: TideCollapse | null = null;
+  private readonly detail: TideDetail;
   private distant = false;
   private wreckAge = 0;
   /** Recoil of the whole chassis after a hit, in degrees of pitch and roll. */
@@ -135,7 +137,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.threat = config.threat ?? 'standard';
     this.area = config.area ?? 'Vesper Crossing';
     this.maxIntegrity = Math.round(config.spec.integrity * (this.threat === 'hard' ? 1.5 : 1));
-    this.awareness = new LegionAwareness(config.spec, this.threat);
+    this.awareness = new TideAwareness(config.spec, this.threat);
     this.initialSpawn = config.spawn;
     this.patrolPoints = config.patrolPoints ?? [config.spawn];
     // Start a patrol facing its first destination, before the first sight check.
@@ -146,11 +148,11 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.getPlayerPosition = getPlayerPosition;
 
     this.physicsWorld = physicsWorld;
-    this.rig = new LegionRig(modelScene);
+    this.rig = new TideRig(modelScene);
     this.object3D = this.rig.root;
     this.object3D.name = `Enemy_${config.instanceId}`;
-    this.finish = new LegionFinish(this.rig.meshes, this.threat === 'hard');
-    this.detail = new LegionDetail(this.rig.meshes);
+    this.finish = new TideFinish(this.rig.meshes, this.threat === 'hard');
+    this.detail = new TideDetail(this.rig.meshes);
     // Hydraulic rods are too thin to notice in a puddle's reflection.
     for (const mesh of this.rig.meshes)
       if (/Cylinder|Piston/.test(mesh.name)) mesh.layers.set(GROUND_COVER_LAYER);
@@ -178,7 +180,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       z: config.spawn.z,
     };
 
-    this.physicsBody = physicsWorld.createLegionHullBody(
+    this.physicsBody = physicsWorld.createTideHullBody(
       bodyStartPos,
       config.spec.hullHalfHeight,
       config.spec.hullRadius,
@@ -186,7 +188,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       config.spec.turretHull,
     );
 
-    this.locomotion = new LegionLocomotionSystem(physicsWorld, this.physicsBody.rigidBody);
+    this.locomotion = new TideLocomotionSystem(physicsWorld, this.physicsBody.rigidBody);
     if (onFootstep) {
       this.locomotion.onStepTouchdown = () => {
         onFootstep(
@@ -326,7 +328,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     return true;
   }
 
-  /** Updates a guest-side unit from a host Legion snapshot. Returns true if it newly collapsed. */
+  /** Updates a guest-side unit from a host Tide snapshot. Returns true if it newly collapsed. */
   applyNetworkState(state: UnitState): boolean {
     // A snapshot of an earlier deployment may still be on its way.
     if (this.disposed || state.tour < this.deployments) return false;
@@ -347,7 +349,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       body.setNextKinematicTranslation({ x: state.x, y: state.y, z: state.z });
       this.prevPhysicsPos.set(state.x, state.y, state.z);
       this.currPhysicsPos.set(state.x, state.y, state.z);
-      this.yawRad = state.yaw;
+      this.yawRad = this.prevYawRad = state.yaw;
       this.turretYawDeg = state.traverse;
       this.turretPitchDeg = state.elevation;
       this.supportGroundY = state.y - this.spec.chassisRideHeight;
@@ -397,7 +399,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.velocityX = this.velocityZ = this.yawRate = 0;
     this.wreckAge = 0;
     this.detail.restore();
-    this.collapse = new LegionCollapse({
+    this.collapse = new TideCollapse({
       rig: this.rig,
       hullRadius: this.spec.hullRadius,
       push,
@@ -483,7 +485,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.prevPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
     this.currPhysicsPos.set(bodyPos.x, bodyPos.y, bodyPos.z);
 
-    this.yawRad = yawRad;
+    this.yawRad = this.prevYawRad = yawRad;
     this.yawRate = 0;
     this.velocityX = 0;
     this.velocityZ = 0;
@@ -568,6 +570,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       if (!this.hasRemoteState) return;
       const pos = this.physicsBody.rigidBody.translation();
       this.prevPhysicsPos.set(pos.x, pos.y, pos.z);
+      this.prevYawRad = this.yawRad;
       if (this.remoteAgeSec < 0.22) {
         this.remoteAgeSec += fixedDt;
         this.remoteTargetPos.x += this.velocityX * fixedDt;
@@ -586,7 +589,7 @@ export class EnemyUnit implements EnemyUnitEntity {
         nz = this.remoteTargetPos.z;
         this.physicsBody.rigidBody.setTranslation({ x: nx, y: ny, z: nz }, true);
         this.prevPhysicsPos.set(nx, ny, nz);
-        this.yawRad = this.remoteTargetYaw;
+        this.yawRad = this.prevYawRad = this.remoteTargetYaw;
         this.yawRate = 0;
         this.supportGroundY = ny - this.spec.chassisRideHeight;
         this.visualGroundY = this.supportGroundY;
@@ -616,6 +619,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     const pos = this.physicsBody.rigidBody.translation();
     const vel = this.physicsBody.rigidBody.linvel();
     this.prevPhysicsPos.set(pos.x, pos.y, pos.z);
+    this.prevYawRad = this.yawRad;
 
     // Sample ground support height and slope around hull footprint.
     const rayY = pos.y + 0.85;
@@ -680,7 +684,9 @@ export class EnemyUnit implements EnemyUnitEntity {
       this.onAttack?.(
         contact,
         this.physicsBody.rigidBody,
-        this.getMuzzlePosition(this.muzzlePoint),
+        this.spec.id === 'squall'
+          ? this.rig.nextRocketOrigin(this.muzzlePoint)
+          : this.getMuzzlePosition(this.muzzlePoint),
       );
     }
     this.turretYawDeg = radToDeg(contact.yaw);
@@ -707,7 +713,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       const wish = this.march(orders, pos, contact.state === 'charging', fixedDt);
       wishX = wish.x;
       wishZ = wish.z;
-    } else if (this.spec.id === 'mine' && contact.state === 'tracking' && player) {
+    } else if (this.spec.id === 'fuse' && contact.state === 'tracking' && player) {
       const { x, z } = contact.direction;
       const prevYaw = this.yawRad;
       this.yawRad = dampAngleRadians(prevYaw, Math.atan2(-x, -z), isHard ? 7 : 5, fixedDt);
@@ -790,8 +796,9 @@ export class EnemyUnit implements EnemyUnitEntity {
 
   /** Visibility only affects rendering. Patrol, collision and network
    * updates continue even when the whole rig is outside the view. */
-  prepareRender(view: WorldView) {
+  prepareRender(view: WorldView, thermal = false) {
     if (this.disposed || !this.onField) return;
+    this.finish.uniforms.uThermal.value = thermal && this.active;
     const point = this.object3D.position;
     const reach = 6 + this.spec.hullRadius * 3;
     this.object3D.visible = view.visible(point, reach);
@@ -799,7 +806,7 @@ export class EnemyUnit implements EnemyUnitEntity {
   }
 
   /** Spends fewer triangles on machines that are far from the camera. */
-  viewFrom(camera: Vector3Snapshot): void {
+  viewFrom(camera: Vector3Snapshot, magnification = 1): void {
     // Wreckage keeps every piece as it breaks apart.
     if (this.disposed || !this.onField || this.collapse) return;
     const { x, y, z } = this.object3D.position;
@@ -810,7 +817,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     if (this.distant && !distant)
       this.locomotion.reset(this.rig, this.object3D.position, this.yawRad);
     this.distant = distant;
-    this.detail.view(Math.max(1, distance - this.spec.hullRadius));
+    this.detail.view(Math.max(1, (distance - this.spec.hullRadius) / magnification));
   }
 
   update(dt: number, interpolationAlpha: number): void {
@@ -829,7 +836,9 @@ export class EnemyUnit implements EnemyUnitEntity {
 
     this.visualGroundY = damp(this.visualGroundY, this.supportGroundY, 18, dt);
     this.object3D.position.set(this.interpolatedPos.x, this.visualGroundY, this.interpolatedPos.z);
-    this.object3D.rotation.y = this.yawRad;
+    const yaw =
+      this.prevYawRad + wrapAngleRadians(this.yawRad - this.prevYawRad) * interpolationAlpha;
+    this.object3D.rotation.y = yaw;
     if (this.distant) {
       this.rig.setTurret(this.turretYawDeg, this.turretPitchDeg);
       return;
@@ -850,7 +859,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.locomotion.update(this.rig, {
       dt,
       rootPosition: this.object3D.position,
-      yawRad: this.yawRad,
+      yawRad: yaw,
       velocityX: this.velocityX,
       velocityZ: this.velocityZ,
       yawRateRadPerSec: this.yawRate,
@@ -884,7 +893,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     u.uPower.value = breath * fault;
   }
 
-  private updateWreck(collapse: LegionCollapse, dt: number): void {
+  private updateWreck(collapse: TideCollapse, dt: number): void {
     this.wreckAge += dt;
     const wasAirborne = !collapse.landed;
     collapse.update(dt);

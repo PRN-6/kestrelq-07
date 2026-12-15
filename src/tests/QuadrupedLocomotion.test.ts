@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import { KestrelRig, KESTREL_URLS, M1A4_URLS } from '@/game/entities/mech/KestrelRig';
+import { KestrelRig, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
 import { ProxyMovementSystem } from '@/game/systems/movement/ProxyMovementSystem';
@@ -115,10 +115,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
     physics.dispose();
   });
 
-  it.each([
-    { name: 'M1A4 Juggernaut', url: M1A4_URLS[0]! },
-    { name: 'Q-07 Kestrel', url: KESTREL_URLS[0]! },
-  ])(
+  it.each([{ name: 'Q-07 Kestrel', url: KESTREL_URLS[0]! }])(
     'drives diagonal walking gait, terrain stepping, and coaxial hydraulics on $name',
     async ({ url }) => {
       const { scene } = await parseKestrel(url);
@@ -221,7 +218,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
   );
 
   it('distinguishes walk diagonal trot vs. run bounding gallop physics and emits step/touchdown events', async () => {
-    const { scene } = await parseKestrel(M1A4_URLS[0]!);
+    const { scene } = await parseKestrel(KESTREL_URLS[0]!);
     const rig = new KestrelRig(scene);
     const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
     physics.createStaticGround(120, 120, 2, 0);
@@ -358,7 +355,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
   }, 30000);
 
   it('executes jump windup squat, launch/apex/descent leg poses, and boosted long-jump physics', async () => {
-    const { scene } = await parseKestrel(M1A4_URLS[0]!);
+    const { scene } = await parseKestrel(KESTREL_URLS[0]!);
     const rig = new KestrelRig(scene);
     const physics = await PhysicsWorld.create(ENGINE_CONFIG.gravity);
     physics.createStaticGround(160, 160, 2, 0);
@@ -395,6 +392,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
       let sawDescent = false;
       let peakHeight = 0;
       let launchFootRelY = 0;
+      let launchPushY = Infinity;
       let apexFootRelY = 0;
       let landingImpact = 0;
 
@@ -453,9 +451,14 @@ describe('Quadruped suspension physics & walking locomotion', () => {
         if (res.jumpPhase === 'windup') {
           sawWindup = true;
           minWindupY = Math.min(minWindupY, pos.y);
-        } else if (res.jumpPhase === 'launch' && !sawLaunch) {
+        } else if (res.jumpPhase === 'launch') {
+          // The first frame still shoves on the ground; then the legs extend down.
+          if (!sawLaunch) launchPushY = loco.getFootWorldPosition('FL').y;
+          launchFootRelY = Math.min(
+            sawLaunch ? launchFootRelY : Infinity,
+            loco.getFootWorldPosition('FL').y - root.y,
+          );
           sawLaunch = true;
-          launchFootRelY = loco.getFootWorldPosition('FL').y - root.y;
         } else if (res.jumpPhase === 'apex') {
           sawApex = true;
           apexFootRelY = Math.max(apexFootRelY, loco.getFootWorldPosition('FL').y - root.y);
@@ -485,6 +488,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
         sawDescent,
         peakHeight,
         launchFootRelY,
+        launchPushY,
         apexFootRelY,
         landingImpact,
       };
@@ -497,6 +501,7 @@ describe('Quadruped suspension physics & walking locomotion', () => {
     expect(normal.sawApex).toBe(true);
     expect(normal.sawDescent).toBe(true);
     expect(normal.apexFootRelY).toBeGreaterThan(normal.launchFootRelY + 0.12);
+    expect(Math.abs(normal.launchPushY)).toBeLessThan(0.03);
     expect(normal.landingImpact).toBeGreaterThan(0.2);
 
     const boosted = runJumpSim(true);

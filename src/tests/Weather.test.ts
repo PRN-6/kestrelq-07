@@ -99,6 +99,9 @@ describe('Battlefield weather', () => {
     const k = HALF * SIZE + HALF;
     expect(cover.texture.image.data?.[k]).toBe(36);
     expect(cover.texture.image.data?.[k + 4]).toBe(0);
+    expect(cover.roofAbove(0, 5, 0)).toBe(true);
+    expect(cover.roofAbove(0, 10.5, 0)).toBe(false);
+    expect(cover.roofAbove(10, 5, 0)).toBe(false);
     const grid = new DataTexture();
     const rain = new Rain(weather, grid, cover);
     expect(rain.mesh.visible).toBe(false);

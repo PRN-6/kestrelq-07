@@ -1,7 +1,7 @@
 // @vitest-environment node
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { KestrelModels, KestrelRig, M1A4_URLS } from '@/game/entities/mech/KestrelRig';
+import { KestrelModels, KestrelRig, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { MINIGUN_LIMITS } from '@/game/entities/mech/MinigunRig';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { MechEffects } from '@/game/systems/animation/MechEffects';
@@ -49,7 +49,7 @@ describe('Nose minigun', () => {
   });
 
   it('sits under the nose on every detail level and points where it is told', async () => {
-    const { scene } = await parseKestrel(M1A4_URLS[0]!);
+    const { scene } = await parseKestrel(KESTREL_URLS[0]!);
     const models = new KestrelModels([new KestrelRig(scene), new KestrelRig(scene.clone())]);
     models.object.updateMatrixWorld(true);
     const gun = models.minigun;

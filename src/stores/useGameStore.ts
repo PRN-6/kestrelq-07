@@ -8,6 +8,7 @@ import type {
   GamePhase,
   LoadingProgressInfo,
 } from '@/types/engine';
+import type { PlayerMechId } from '@/types/mech';
 
 const INITIAL_ROOM: CoopRoomState = {
   active: false,
@@ -29,10 +30,12 @@ interface GameStoreState {
   stats: EngineStats | null;
   room: CoopRoomState;
   coopPanelOpen: boolean;
+  mechId: PlayerMechId;
   engineInstance: GameEngine | null;
   rebootToken: number;
 
   setEngineInstance: (engine: GameEngine | null) => void;
+  setMechId: (mechId: PlayerMechId) => void;
   requestEngineReboot: () => void;
   setPhase: (phase: GamePhase) => void;
   setLoading: (loading: LoadingProgressInfo) => void;
@@ -63,10 +66,12 @@ export const useGameStore = create<GameStoreState>((set) => ({
   stats: null,
   room: INITIAL_ROOM,
   coopPanelOpen: false,
+  mechId: 'q07',
   engineInstance: null,
   rebootToken: 0,
 
   setEngineInstance: (engineInstance) => set({ engineInstance }),
+  setMechId: (mechId) => set({ mechId }),
   requestEngineReboot: () => set((s) => ({ rebootToken: s.rebootToken + 1 })),
   setPhase: (phase) => set({ phase }),
   setLoading: (loading) => set({ loading }),
@@ -87,5 +92,6 @@ export const useGameStore = create<GameStoreState>((set) => ({
       cameraMode: 'third-person',
       stats: null,
       room: INITIAL_ROOM,
+      mechId: 'q07',
     }),
 }));

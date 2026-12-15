@@ -9,6 +9,9 @@ import { SandboxHud } from '@/ui/hud/SandboxHud';
 import { CITY, DISTRICTS, SERVICE_STOPS } from '@/game/world/Frontier';
 
 const ready: ReticleTelemetry = {
+  scopeZoom: 0,
+  thermal: false,
+  ability: { activeSeconds: 0, cooldownSeconds: 0, armed: false },
   weapon: 'cannon',
   cannonReadyRatio: 1,
   minigunBurstRemaining: 124,
@@ -29,6 +32,26 @@ const ready: ReticleTelemetry = {
 afterEach(() => {
   useGameStore.getState().resetStoreForNewEngine();
   vi.unstubAllGlobals();
+});
+
+it('shows the selected scope mode and removes it when aim is released', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const engine = new GameEngine(host, useSettingsStore.getState());
+  useGameStore.setState({ engineInstance: engine, mechId: 'sniper' });
+  const root = createRoot(host);
+  act(() => root.render(<SandboxHud />));
+  try {
+    const scoped = { ...ready, aiming: true, scopeZoom: 8, thermal: true };
+    act(() => engine.events.emit('reticle:updated', scoped));
+    expect(host.querySelector('.hud-scope-mode')?.textContent).toContain('8× Thermal');
+    act(() => engine.events.emit('reticle:updated', { ...scoped, thermal: false }));
+    expect(host.querySelector('.hud-scope-mode')?.textContent).toContain('8× Optical');
+    act(() => engine.events.emit('reticle:updated', ready));
+    expect(host.querySelector('.hud-scope')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 it('tracks cleared districts and repair pads on the live free roam map', () => {

@@ -32,15 +32,6 @@ export function initialRoomCodeFromUrl(): string {
   return parseRoomCode(raw);
 }
 
-export function mechSwitchHref(target: 'm1a4' | 'q07'): string {
-  if (typeof window === 'undefined') return target === 'q07' ? '?mech=q07' : '?';
-  const params = new URLSearchParams(window.location.search);
-  if (target === 'q07') params.set('mech', 'q07');
-  else params.delete('mech');
-  const query = params.toString();
-  return query ? `?${query}` : '?';
-}
-
 export function loadSavedCallsign(): string {
   try {
     return window.localStorage.getItem(CALLSIGN_KEY) ?? '';

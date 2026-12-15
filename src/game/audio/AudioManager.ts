@@ -17,6 +17,7 @@ interface RegisteredSound {
   readonly category: AudioCategory;
   readonly baseVolume: number;
   readonly loop: boolean;
+  readonly multipliers: Map<number, number>;
 }
 
 const HAS_AUDIO_RUNTIME =
@@ -97,7 +98,15 @@ export class AudioManager {
     }
 
     for (const entry of this.sounds.values()) {
-      entry.howl.volume(entry.baseVolume * this.getCategoryVolume(entry.category));
+      const categoryBase = entry.baseVolume * this.getCategoryVolume(entry.category);
+      entry.howl.volume(categoryBase);
+      for (const [soundId, mult] of entry.multipliers) {
+        if (!entry.howl.playing(soundId)) {
+          entry.multipliers.delete(soundId);
+          continue;
+        }
+        entry.howl.volume(clamp(categoryBase * mult, 0, 1), soundId);
+      }
     }
   }
 
@@ -121,7 +130,7 @@ export class AudioManager {
       preload: HAS_AUDIO_RUNTIME,
     });
 
-    this.sounds.set(id, { howl, category, baseVolume, loop });
+    this.sounds.set(id, { howl, category, baseVolume, loop, multipliers: new Map() });
     return howl;
   }
 
@@ -139,6 +148,12 @@ export class AudioManager {
     }
     const soundId = entry.howl.play();
     const volScale = clamp(options?.volume ?? 1, 0, 1.5);
+    if (!entry.loop && entry.multipliers.size > 16) {
+      for (const activeId of entry.multipliers.keys()) {
+        if (!entry.howl.playing(activeId)) entry.multipliers.delete(activeId);
+      }
+    }
+    entry.multipliers.set(soundId, volScale);
     entry.howl.volume(
       clamp(entry.baseVolume * this.getCategoryVolume(entry.category) * volScale, 0, 1),
       soundId,
@@ -180,14 +195,15 @@ export class AudioManager {
     if (!entry) {
       return;
     }
-    const vol = clamp(
-      entry.baseVolume * this.getCategoryVolume(entry.category) * volumeMultiplier,
-      0,
-      1,
-    );
+    const mult = clamp(volumeMultiplier, 0, 1.5);
+    const vol = clamp(entry.baseVolume * this.getCategoryVolume(entry.category) * mult, 0, 1);
     if (soundId !== undefined) {
+      entry.multipliers.set(soundId, mult);
       entry.howl.volume(vol, soundId);
     } else {
+      for (const activeId of entry.multipliers.keys()) {
+        entry.multipliers.set(activeId, mult);
+      }
       entry.howl.volume(vol);
     }
   }
@@ -225,8 +241,10 @@ export class AudioManager {
       return;
     }
     if (soundId !== undefined) {
+      entry.multipliers.delete(soundId);
       entry.howl.stop(soundId);
     } else {
+      entry.multipliers.clear();
       entry.howl.stop();
     }
   }
@@ -241,6 +259,7 @@ export class AudioManager {
   stopLooping(): void {
     for (const entry of this.sounds.values()) {
       if (entry.loop) {
+        entry.multipliers.clear();
         entry.howl.stop();
       }
     }
@@ -248,6 +267,7 @@ export class AudioManager {
 
   stopAll(): void {
     for (const entry of this.sounds.values()) {
+      entry.multipliers.clear();
       entry.howl.stop();
     }
   }

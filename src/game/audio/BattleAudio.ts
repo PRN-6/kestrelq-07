@@ -47,6 +47,8 @@ export class BattleAudio {
 
   private readonly bank: SoundBank;
   private readonly frontLine: LoopVoice;
+  private readonly rainOpen: LoopVoice;
+  private readonly rainCover: LoopVoice;
   private readonly pending: Pending[] = [];
   private readonly whistles = new Map<Point, Whistle>();
   private readonly lastPlayed = new Map<string, number>();
@@ -54,11 +56,17 @@ export class BattleAudio {
   private clock = 0;
   private frontLevel = 0;
   private frontTarget = 0;
+  private rainLevel = 0;
+  private rainTarget = 0;
+  private shelterLevel = 0;
+  private shelterTarget = 0;
   private disposed = false;
 
   constructor(private readonly audio: AudioManager) {
     this.bank = new SoundBank(audio);
     this.frontLine = this.bank.loop('front');
+    this.rainOpen = this.bank.loop('rain');
+    this.rainCover = this.bank.loop('rainCover');
   }
 
   /** Where the listener is, and which way is right. */
@@ -86,6 +94,18 @@ export class BattleAudio {
       const gap = this.frontTarget - this.frontLevel;
       this.frontLevel += clamp(gap, -step, step);
       this.frontLine.set(this.frontLevel);
+    }
+    if (this.rainLevel !== this.rainTarget || this.shelterLevel !== this.shelterTarget) {
+      if (this.rainLevel === 0 && this.rainTarget > 0) {
+        this.shelterLevel = this.shelterTarget;
+      }
+      const rainStep = dt * 0.9;
+      this.rainLevel += clamp(this.rainTarget - this.rainLevel, -rainStep, rainStep);
+      const shelterStep = dt * 1.6;
+      this.shelterLevel += clamp(this.shelterTarget - this.shelterLevel, -shelterStep, shelterStep);
+      const angle = (this.shelterLevel * Math.PI) / 2;
+      this.rainOpen.set(this.rainLevel * Math.cos(angle));
+      this.rainCover.set(this.rainLevel * Math.sin(angle));
     }
   }
 
@@ -133,13 +153,13 @@ export class BattleAudio {
   allyMinigun(at: Point): void {
     if (!this.allow('allyMinigun', 0.085)) return;
     const distance = this.distance(at);
-    this.place('legionGun', at, falloff(distance, 24) * 0.42, 1.7 * this.wobble(0.08), distance);
+    this.place('tideGun', at, falloff(distance, 24) * 0.42, 1.7 * this.wobble(0.08), distance);
   }
 
   /** `weight` runs from 0 for a scout to 1 for the heaviest tank. */
-  legionShot(at: Point, weight: number): void {
+  tideShot(at: Point, weight: number): void {
     this.shot(
-      weight > 0.5 ? 'legionCannon' : 'legionGun',
+      weight > 0.5 ? 'tideCannon' : 'tideGun',
       'cannonFar',
       at,
       26 + weight * 26,
@@ -147,11 +167,11 @@ export class BattleAudio {
     );
   }
 
-  skorpionLaunch(at: Point): void {
+  squallLaunch(at: Point): void {
     const distance = this.distance(at);
     if (distance > HEARING_RANGE) return;
     this.stats.shots += 1;
-    this.place('skorpionLaunch', at, falloff(distance, 215), this.wobble(0.04), distance);
+    this.place('squallLaunch', at, falloff(distance, 215), this.wobble(0.04), distance);
   }
 
   /** Each live barrage slot owns a stable destination, even in overlapping salvos. */
@@ -244,7 +264,12 @@ export class BattleAudio {
     this.audio.muffle(0.25 + strength * 0.5);
   }
 
-  siren(at: Point): void {
+  /** Radio alerts and cinematic cuts stay audible across abrupt camera changes. */
+  missionBlast(size: number): void {
+    this.blast(this.ear, size, 'artillery');
+  }
+
+  siren(at: Point = this.ear): void {
     const distance = this.distance(at);
     this.place('siren', at, Math.max(0.35, falloff(distance, 120)), 1, 0);
   }
@@ -266,12 +291,21 @@ export class BattleAudio {
     this.frontTarget = level;
   }
 
+  /** Swells rain ambience with downpour strength and softens it under roof or cockpit cover. */
+  setWeather(rain: number, sheltered = false): void {
+    this.rainTarget = clamp(rain, 0, 1);
+    this.shelterTarget = sheltered ? 1 : 0;
+  }
+
   /** Drops queued sounds and loops, for pausing or leaving the battle. */
   hush(): void {
     for (const destination of this.whistles.keys()) this.endIncoming(destination);
     this.pending.length = 0;
     this.frontLevel = 0;
     this.frontLine.stop();
+    this.rainLevel = 0;
+    this.rainOpen.stop();
+    this.rainCover.stop();
   }
 
   dispose(): void {

@@ -8,7 +8,7 @@ import { WreckDebris } from '@/game/systems/animation/WreckDebris';
 import { WreckSmoke } from '@/game/systems/animation/WreckSmoke';
 import type { ArtilleryImpactEvent } from '@/game/systems/combat/ArtillerySystem';
 import type { BulletImpact } from '@/game/systems/combat/Minigun';
-import type { LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
+import type { TideUnitId } from '@/game/entities/enemies/TideCatalog';
 import { EnemyAttacks, type DefenseHooks } from './EnemyAttacks';
 import { heightAt, randomStream } from '@/game/world/terrain/Valley';
 import type { CombatHitInfo, CombatStatusInfo, CombatTargetInfo } from '@/types/engine';
@@ -19,10 +19,10 @@ const SHELL_SPLASH_DAMAGE = 52;
 const SPLASH_RADIUS_METERS = 4.6;
 export const BULLET_DAMAGE = 4;
 /** Share of a bullet's damage that gets through the thicker hulls. */
-const BULLET_PIERCE: Partial<Record<LegionUnitId, number>> = {
-  lowe: 0.5,
-  dinosauria: 0.35,
-  skorpion: 0.8,
+const BULLET_PIERCE: Partial<Record<TideUnitId, number>> = {
+  halberd: 0.5,
+  colossus: 0.35,
+  squall: 0.8,
 };
 /** Bullets are added up and applied together, ten times a second. */
 const BURST_SECONDS = 0.1;
@@ -130,10 +130,12 @@ export class EngagementSystem {
       if (!unit.active) continue;
       const direct = impact.bodyHandle !== null && unit.ownsBody(impact.bodyHandle);
       unit.getCorePosition(this.anchor);
-      let amount = SHELL_DIRECT_DAMAGE;
+      let amount = impact.directDamage ?? SHELL_DIRECT_DAMAGE;
       if (!direct) {
+        const radius = impact.splashRadiusMeters ?? SPLASH_RADIUS_METERS;
+        const splash = impact.splashDamage ?? SHELL_SPLASH_DAMAGE;
         const gap = Math.max(0, this.anchor.distanceTo(impact.point) - unit.spec.hullRadius * 0.85);
-        amount = SHELL_SPLASH_DAMAGE * (1 - gap / SPLASH_RADIUS_METERS);
+        amount = splash * (1 - gap / radius);
         if (amount < 6) continue;
       }
       const push = direct

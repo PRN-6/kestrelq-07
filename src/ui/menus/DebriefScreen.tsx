@@ -1,32 +1,60 @@
 import { useState } from 'react';
+import { clock, digits } from '@/game/hunt/HuntMission';
 import { useGameStore } from '@/stores/useGameStore';
 import { TacticalButton } from '@/ui/components/TacticalButton';
 import { TacticalPanel } from '@/ui/components/TacticalPanel';
 
-/** How the siege went, over the battlefield it left behind. */
+/** Battle result over the battlefield it left behind. */
 export function DebriefScreen() {
   const engine = useGameStore((s) => s.engineInstance);
   const room = useGameStore((s) => s.room);
   const [info] = useState(() => engine?.siegeInfo ?? null);
-  if (!engine || !info) return null;
+  const [hunt] = useState(() => engine?.huntInfo ?? null);
+  if (!engine || (!info && !hunt)) return null;
 
-  const won = info.phase === 'won';
-  const minutes = Math.floor(info.elapsed / 60);
-  const rows = [
-    ['Waves repelled', `${won ? info.waves : info.wave - 1} of ${info.waves}`],
-    ['Legion machines destroyed', String(info.kills)],
-    ['Command bunker', won ? `${Math.ceil(info.core * 100)}% intact` : 'Destroyed'],
-    ['Time held', `${minutes}:${String(info.elapsed % 60).padStart(2, '0')}`],
-  ];
+  const won = (hunt ?? info)?.phase === 'won';
+  const minutes = Math.floor((info?.elapsed ?? 0) / 60);
+  const rows = hunt
+    ? [
+        [
+          'Titan grid',
+          hunt.grid
+            ? 'E ' + digits(hunt.grid.east) + ' · N ' + digits(hunt.grid.north)
+            : 'Signal lost',
+        ],
+        ['Heavy artillery', won ? 'Direct hit' : 'No confirmed strike'],
+        ['Time remaining', clock(hunt.remaining)],
+        ['Godown 07', won ? 'Secured' : 'Destroyed'],
+      ]
+    : info
+      ? [
+          ['Waves repelled', `${won ? info.waves : info.wave - 1} of ${info.waves}`],
+          ['Tide machines destroyed', String(info.kills)],
+          ['Command bunker', won ? `${Math.ceil(info.core * 100)}% intact` : 'Destroyed'],
+          ['Time held', `${minutes}:${String(info.elapsed % 60).padStart(2, '0')}`],
+        ]
+      : [];
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0c0b]/55 px-4">
       <div className="w-full max-w-md">
         <TacticalPanel
-          title={won ? 'Strongpoint held' : 'Strongpoint lost'}
+          title={
+            hunt
+              ? won
+                ? 'Titan destroyed'
+                : 'Nuclear impact'
+              : won
+                ? 'Strongpoint held'
+                : 'Strongpoint lost'
+          }
           subtitle={
-            won
-              ? 'The Legion is in retreat'
-              : `The line broke in wave ${info.wave}: ${info.waveName}`
+            hunt
+              ? won
+                ? 'Bastion stopped the launch'
+                : 'The Titan fired on Vesper Crossing'
+              : won
+                ? 'The Tide is in retreat'
+                : `The line broke in wave ${info?.wave}: ${info?.waveName}`
           }
           badge={won ? 'Victory' : 'Defeat'}
         >
@@ -47,7 +75,7 @@ export function DebriefScreen() {
                   engine.resume();
                 }}
               >
-                Defend again
+                {hunt ? 'Hunt again' : 'Defend again'}
               </TacticalButton>
             ) : (
               <div className="border border-[#252b27] bg-[#0d0f0e]/80 px-3 py-2 text-center font-mono text-[11px] text-[#9fa59b]">

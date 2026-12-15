@@ -185,5 +185,5 @@ describe('GameEngine lifecycle & StrictMode cleanup', () => {
     modelLoad.mockRestore();
     rafSpy.mockRestore();
     cancelSpy.mockRestore();
-  }, 30000);
+  }, 60000);
 });

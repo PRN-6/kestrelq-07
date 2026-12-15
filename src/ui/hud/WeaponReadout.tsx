@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GameEngine } from '@/game/core/GameEngine';
+import { PLAYER_MECH_CATALOG } from '@/game/entities/mech/PlayerMechCatalog';
+import { useGameStore } from '@/stores/useGameStore';
 import type { WeaponId } from '@/types/engine';
+import { AbilityReadout } from './MechReadout';
 
 function WeaponIcon({ id }: { id: WeaponId }) {
   return (
@@ -26,10 +29,18 @@ function WeaponIcon({ id }: { id: WeaponId }) {
   );
 }
 
-function WeaponSlot({ engine, id }: { engine: GameEngine; id: WeaponId }) {
+function WeaponSlot({
+  engine,
+  id,
+  cannonLabel,
+}: {
+  engine: GameEngine;
+  id: WeaponId;
+  cannonLabel: string;
+}) {
   const cannon = id === 'cannon';
   const key = cannon ? '1' : '2';
-  const name = cannon ? '57mm cannon' : 'Minigun';
+  const name = cannon ? cannonLabel : 'Minigun';
   const meter = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(cannon);
   const [rounds, setRounds] = useState<number | null>(null);
@@ -93,10 +104,13 @@ function WeaponSlot({ engine, id }: { engine: GameEngine; id: WeaponId }) {
 }
 
 export function WeaponReadout({ engine }: { engine: GameEngine }) {
+  const mechId = useGameStore((s) => s.mechId);
+  const cannonLabel = PLAYER_MECH_CATALOG[mechId]?.weapon.name ?? '57mm cannon';
   return (
     <div role="group" aria-label="Weapons" className="hud-armament">
-      <WeaponSlot engine={engine} id="cannon" />
-      <WeaponSlot engine={engine} id="minigun" />
+      <AbilityReadout engine={engine} id={mechId} />
+      <WeaponSlot engine={engine} id="cannon" cannonLabel={cannonLabel} />
+      <WeaponSlot engine={engine} id="minigun" cannonLabel={cannonLabel} />
     </div>
   );
 }

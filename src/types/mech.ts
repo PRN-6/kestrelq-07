@@ -4,6 +4,23 @@ export type LegId = 'FL' | 'FR' | 'RL' | 'RR';
 
 export const LEG_IDS: readonly LegId[] = ['FL', 'FR', 'RL', 'RR'] as const;
 
+export const PLAYER_MECH_IDS = [
+  'q07',
+  'brawler',
+  'sniper',
+  'juggernaut',
+  'scout',
+  'striker',
+  'missile',
+  'skirmisher',
+] as const;
+
+export type PlayerMechId = (typeof PLAYER_MECH_IDS)[number];
+
+export function resolvePlayerMechId(raw: string | null | undefined): PlayerMechId {
+  return PLAYER_MECH_IDS.find((id) => id === raw) ?? 'q07';
+}
+
 export interface LegPivotHandles {
   readonly id: LegId;
   readonly root: THREE.Object3D;

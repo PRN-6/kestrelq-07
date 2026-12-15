@@ -73,7 +73,7 @@ export class CockpitCameraMode {
   update(camera: THREE.PerspectiveCamera, ctx: CameraUpdateContext): void {
     const { dt, input, target } = ctx;
     const look = input.consumeLookDelta();
-    input.consumeWheelDelta();
+    if (!ctx.scoped) input.consumeWheelDelta();
     const anchor = this.anchorOf?.();
     const chassis = anchor?.parent;
     if (!target || !anchor || !chassis) return;

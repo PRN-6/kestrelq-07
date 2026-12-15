@@ -6,7 +6,7 @@ import { Lighting } from '@/game/rendering/Lighting';
 import { Weather } from '@/game/rendering/Weather';
 import { updateWorldRoots, WorldView } from '@/game/rendering/WorldView';
 import { ShaderRegistry } from '@/game/shaders/ShaderRegistry';
-import { LegionDetail } from '@/game/entities/enemies/LegionDetail';
+import { TideDetail } from '@/game/entities/enemies/TideDetail';
 
 describe('world rendering', () => {
   it('keeps fixed transforms and skips hidden roots while updating moving joints', () => {
@@ -84,7 +84,7 @@ describe('world rendering', () => {
     const hull = new THREE.Mesh();
     const bolt = new THREE.Mesh();
     hull.castShadow = true;
-    const detail = new LegionDetail([hull, bolt]);
+    const detail = new TideDetail([hull, bolt]);
     detail.setShadows(false);
     expect(hull.castShadow).toBe(false);
     detail.setShadows(true);

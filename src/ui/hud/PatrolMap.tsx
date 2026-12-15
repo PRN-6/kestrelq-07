@@ -21,6 +21,7 @@ import {
   siteDistance,
 } from '@/game/world/terrain/Valley';
 import type { PatrolMapInfo } from '@/types/engine';
+import { BASE, BLAST_RADIUS, SITES, clock, digits } from '@/game/hunt/HuntMission';
 import './PatrolMap.css';
 
 // All the paths and symbols use world metres, north up.
@@ -88,16 +89,29 @@ function ReliefPrint() {
 }
 
 function Chart({ info }: { info: PatrolMapInfo }) {
-  const { position, heading, allies, occupied } = info;
+  const { position, heading, allies, occupied, hunt } = info;
+  const site = hunt && SITES[hunt.site];
   const clear = DISTRICTS.filter(({ name }) => !occupied.has(name)).length;
   const home = GODOWN_SITE;
   return (
-    <section className="patrol-chart" aria-label="Free roam map">
+    <section className="patrol-chart" aria-label={hunt ? 'Titan mission map' : 'Free roam map'}>
       <header>
-        <b>Vesper Crossing</b>
-        <span>
-          {clear} / {DISTRICTS.length} districts cleared
-        </span>
+        <b>{hunt ? 'Titan hunt' : 'Vesper Crossing'}</b>
+        {hunt ? (
+          <span style={{ color: 'var(--gold)' }}>
+            {hunt.phase === 'search'
+              ? 'Search the amber circle'
+              : (hunt.grid
+                  ? 'E ' + digits(hunt.grid.east) + ' · N ' + digits(hunt.grid.north)
+                  : 'Scan in the amber circle') +
+                ' · ' +
+                clock(hunt.remaining)}
+          </span>
+        ) : (
+          <span>
+            {clear} / {DISTRICTS.length} districts cleared
+          </span>
+        )}
       </header>
       <div className="patrol-sheet">
         <ReliefPrint />
@@ -191,6 +205,40 @@ function Chart({ info }: { info: PatrolMapInfo }) {
             <rect x={home.x0} y={home.hall} width="46" height="46" fill="var(--gold)" />
             <text y="307">Godown 07</text>
           </g>
+          {hunt && site && (
+            <g>
+              {hunt.phase !== 'search' && (
+                <circle
+                  cx={BASE.x}
+                  cy={BASE.z}
+                  r={BLAST_RADIUS}
+                  fill="#f4493214"
+                  stroke="#ff835c"
+                  strokeWidth="7"
+                  strokeDasharray="28 12"
+                />
+              )}
+              {hunt.grid ? (
+                <g transform={`translate(${site.x} ${site.z})`}>
+                  <circle r="48" stroke="var(--gold)" strokeWidth="12" fill="#442619" />
+                  <path stroke="var(--gold)" strokeWidth="9" d="M0-77v154M-77 0H77" />
+                  <text y="-97" fill="var(--gold)">
+                    Titan
+                  </text>
+                </g>
+              ) : (
+                <circle
+                  cx={site.areaX}
+                  cy={site.areaZ}
+                  r="170"
+                  fill="#ffc16633"
+                  stroke="var(--gold)"
+                  strokeWidth="12"
+                  strokeDasharray="34 14"
+                />
+              )}
+            </g>
+          )}
           {allies.map(({ x, z }, i) => (
             <circle key={i} cx={x} cy={z} r="21" fill="#71c7ff" stroke="#07151b" strokeWidth="7" />
           ))}
@@ -277,7 +325,7 @@ export function PatrolMap({ engine }: { engine: GameEngine }) {
           </strong>
         )}
       </div>
-      {open && <Chart info={info} />}
+      {open && !info.hunt?.consoleOpen && <Chart info={info} />}
     </>
   );
 }

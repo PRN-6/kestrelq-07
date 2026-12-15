@@ -48,12 +48,17 @@ export class MinigunDrive {
 
   /** Estimated shots left in a continuous burst, including the partial round in progress. */
   get burstRemaining(): number {
+    return this.remainingRounds(1);
+  }
+
+  remainingRounds(heatRateScale = 1): number {
     if (this.overheated) return 0;
-    return Math.floor((1 - this.heat) * FIRE_UNTIL_HOT * ROUNDS_PER_SECOND + this.due + 1e-6);
+    const capacity = FIRE_UNTIL_HOT / Math.max(0.25, heatRateScale);
+    return Math.floor((1 - this.heat) * capacity * ROUNDS_PER_SECOND + this.due + 1e-6);
   }
 
   /** Returns how many rounds go off in this step. */
-  step(dt: number, trigger: boolean): number {
+  step(dt: number, trigger: boolean, heatRateScale = 1): number {
     const pull = trigger && !this.overheated;
     this.spin = clamp(this.spin + (pull ? dt / SPIN_UP_SECONDS : -dt / SPIN_DOWN_SECONDS), 0, 1);
     this.sinceShot += dt;
@@ -64,7 +69,7 @@ export class MinigunDrive {
       rounds = Math.floor(this.due + 1e-6);
       this.due -= rounds;
       this.sinceShot = 0;
-      this.heat = Math.min(1, this.heat + dt / FIRE_UNTIL_HOT);
+      this.heat = Math.min(1, this.heat + (dt * heatRateScale) / FIRE_UNTIL_HOT);
       if (this.heat >= 1) {
         this.overheated = true;
         this.firing = false;

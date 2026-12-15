@@ -1,7 +1,7 @@
 import type { EngineEntity } from '@/game/entities/Entity';
 
 export interface EnemyUnitEntity extends EngineEntity {
-  readonly faction: 'legion' | 'autonomous' | 'sandbox-target';
+  readonly faction: 'tide' | 'autonomous' | 'sandbox-target';
   readonly active: boolean;
 }
 

@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { AssetManager } from '@/game/core/AssetManager';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import { KestrelModels, M1A4_URLS, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
+import { KestrelModels } from '@/game/entities/mech/KestrelRig';
+import { PLAYER_MECH_CATALOG } from '@/game/entities/mech/PlayerMechCatalog';
 import { CollisionLayer, packInteractionGroups } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import {
@@ -131,8 +132,8 @@ export class RemotePilot {
     this.legs.onFootSlide = (point, strength) =>
       hooks?.onFootSlide?.(point, this.velocity.x, this.velocity.y, strength);
     this.grapples = new GrappleSystem(scene, physics);
-    const urls = pilot.mech === 'q07' ? KESTREL_URLS : M1A4_URLS;
-    void KestrelModels.load(assets, [urls[1]!])
+    const spec = PLAYER_MECH_CATALOG[pilot.mech] ?? PLAYER_MECH_CATALOG.q07;
+    void KestrelModels.load(assets, [spec.urls[1]], spec.name)
       .catch(() => (this.disposed ? null : fallback.duplicate()))
       .then((model) => {
         if (!model || this.disposed) return;
@@ -143,6 +144,10 @@ export class RemotePilot {
 
   get currentHull(): number {
     return this.hull;
+  }
+
+  get artilleryRig() {
+    return this.root.visible ? this.model?.rig : undefined;
   }
 
   get isTargetable(): boolean {

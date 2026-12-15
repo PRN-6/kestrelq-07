@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AudioManager } from '@/game/audio/AudioManager';
 import { BattleAudio } from '@/game/audio/BattleAudio';
 import { SOUNDS } from '@/game/audio/SoundBank';
-import { LegionBarrage } from '@/game/siege/LegionBarrage';
+import { TideBarrage } from '@/game/siege/TideBarrage';
 import { MechEffects } from '@/game/systems/animation/MechEffects';
 
 function setup() {
@@ -15,7 +15,7 @@ function setup() {
   const pan = vi.spyOn(audio, 'setSoundPan');
   const volume = vi.spyOn(audio, 'setSoundVolume');
   const sound = new BattleAudio(audio);
-  const barrage = new LegionBarrage(new Group(), {
+  const barrage = new TideBarrage(new Group(), {
     onApproach: (to, position, left) => sound.incoming(to, position, left),
     onStow: (to) => sound.endIncoming(to),
     onLand: (at) => sound.blast(at, 1.9, 'artillery'),
@@ -39,7 +39,7 @@ describe('Enemy barrage sound', () => {
     const from = new Vector3(120, 2, 0);
     const to = new Vector3();
     f.sound.listen(to, -1, 0);
-    f.sound.skorpionLaunch(from);
+    f.sound.squallLaunch(from);
     f.barrage.launch(from, to, 5);
     from.set(-200, 0, 0);
     f.sound.listen(to, 1, 0);
@@ -47,7 +47,7 @@ describe('Enemy barrage sound', () => {
     expect(f.play).not.toHaveBeenCalled();
     f.advance(0.15);
     expect(f.play).toHaveBeenCalledWith(
-      'skorpion-launch',
+      'squall-launch',
       expect.objectContaining({ pan: expect.any(Number) }),
     );
     expect(f.play.mock.calls[0]![1]!.pan).toBeGreaterThan(0.6);

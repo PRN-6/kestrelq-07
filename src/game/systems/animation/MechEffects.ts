@@ -428,10 +428,10 @@ export class MechEffects {
   }
 
   /**
-   * A Legion gun going off. `weight` runs from 0 for a scout to 1 for a heavy
+   * A Tide gun going off. `weight` runs from 0 for a scout to 1 for a heavy
    * tank. Their propellant burns red and leaves black smoke.
    */
-  legionMuzzle(p: THREE.Vector3, dir: THREE.Vector3, weight: number) {
+  tideMuzzle(p: THREE.Vector3, dir: THREE.Vector3, weight: number) {
     const size = 0.5 + weight * 0.75;
     const q = this.tip.copy(p).addScaledVector(dir, 0.25);
     this.light(this.flash, q, 40 + weight * 110);
@@ -465,7 +465,7 @@ export class MechEffects {
     }
   }
 
-  /** The end of a Legion pulse. */
+  /** The end of a Tide pulse. */
   pulseHit(p: THREE.Vector3, weight = 0) {
     const size = 1 + weight * 1.1;
     this.light(this.fire, p, 40 + weight * 90);

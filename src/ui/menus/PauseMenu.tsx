@@ -9,6 +9,7 @@ export function PauseMenu() {
   const engine = useGameStore((s) => s.engineInstance);
   const room = useGameStore((s) => s.room);
   const siege = engine?.battleMode === 'siege';
+  const hunt = engine?.battleMode === 'hunt';
 
   const [invite, setInvite] = useState('Copy invite link');
   const copyInvite = async () => {
@@ -58,7 +59,7 @@ export function PauseMenu() {
             </div>
           )}
           <TacticalButton variant="primary" hotkey="ESC" onClick={() => engine?.resume()}>
-            {room.active || siege ? 'Resume Battle' : 'Resume Sandbox'}
+            {room.active || siege || hunt ? 'Resume Battle' : 'Resume Sandbox'}
           </TacticalButton>
           <TacticalButton variant="secondary" onClick={() => engine?.openSettings()}>
             System Settings
@@ -73,9 +74,11 @@ export function PauseMenu() {
             >
               {room.active
                 ? 'Reset Battle (All Pilots)'
-                : siege
-                  ? 'Restart Siege'
-                  : 'Reset Proving Ground'}
+                : hunt
+                  ? 'Restart Titan hunt'
+                  : siege
+                    ? 'Restart Siege'
+                    : 'Reset Proving Ground'}
             </TacticalButton>
           ) : (
             <div className="border border-[#252b27] bg-[#0d0f0e]/80 px-3 py-2 text-center font-mono text-[10px] text-[#7f8078] uppercase">

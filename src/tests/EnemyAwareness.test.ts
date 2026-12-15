@@ -3,8 +3,8 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { EnemyUnit } from '@/game/entities/enemies/EnemyUnit';
-import { LEGION_DEPLOYMENTS } from '@/game/entities/enemies/LegionDeployment';
-import { LEGION_CATALOG, type LegionUnitId } from '@/game/entities/enemies/LegionCatalog';
+import { TIDE_DEPLOYMENTS } from '@/game/entities/enemies/TideDeployment';
+import { TIDE_CATALOG, type TideUnitId } from '@/game/entities/enemies/TideCatalog';
 import { ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
 import { parseKestrel } from './parseKestrel';
@@ -12,7 +12,7 @@ import { parseKestrel } from './parseKestrel';
 const dt = 1 / 60;
 
 async function encounter(
-  id: LegionUnitId = 'ameise',
+  id: TideUnitId = 'wisp',
   threat: 'standard' | 'hard' = 'standard',
   instanceId = 'sentry',
 ) {
@@ -35,7 +35,7 @@ async function encounter(
       onIncomingImpact: (_at, amount) => damage.push(amount),
     },
   );
-  const spec = LEGION_CATALOG[id];
+  const spec = TIDE_CATALOG[id];
   const player = physics.createQuadrupedChassisBody({ x: 0, y: 1.48, z: 45 }).rigidBody;
   player.setGravityScale(0, true);
   const place = (z: number, x = 0, y = 1.48) => {
@@ -101,15 +101,15 @@ async function encounter(
   };
 }
 
-describe('Legion awareness and incoming attacks', () => {
+describe('Tide awareness and incoming attacks', () => {
   it('starts moving patrols facing their route, while the nearby runner senses spawn', async () => {
     const scene = new THREE.Scene();
     const physics = await PhysicsWorld.create();
     physics.createStaticGround(120, 120, 2, 0);
     const player = physics.createQuadrupedChassisBody({ x: 0, y: 1.48, z: 0 }).rigidBody;
     const units: EnemyUnit[] = [];
-    for (const { unit, cfg } of LEGION_DEPLOYMENTS) {
-      const spec = LEGION_CATALOG[unit];
+    for (const { unit, cfg } of TIDE_DEPLOYMENTS) {
+      const spec = TIDE_CATALOG[unit];
       units.push(
         new EnemyUnit(scene, physics, (await parseKestrel(spec.url)).scene, { ...cfg, spec }, () =>
           player.translation(),
@@ -121,7 +121,7 @@ describe('Legion awareness and incoming attacks', () => {
     const detected = units
       .filter((unit) => unit.awareness.state !== 'patrol')
       .map((unit) => unit.spec.id);
-    expect(detected).toContain('mine');
+    expect(detected).toContain('fuse');
     expect(detected.length).toBeLessThanOrEqual(3);
     for (const unit of units) unit.dispose();
     physics.dispose();
@@ -195,7 +195,7 @@ describe('Legion awareness and incoming attacks', () => {
   });
 
   it('protects the spawn, disables a depleted hull and restores the player on a timer', async () => {
-    const f = await encounter('dinosauria');
+    const f = await encounter('colossus');
     f.place(-25);
     f.tick(180);
     expect(f.damage).toEqual([0]);
@@ -211,7 +211,7 @@ describe('Legion awareness and incoming attacks', () => {
   });
 
   it('makes the small runner close the gap before its short-range attack', async () => {
-    const f = await encounter('mine');
+    const f = await encounter('fuse');
     f.tick(315);
     f.place(-14);
     f.tick(90);
@@ -224,12 +224,28 @@ describe('Legion awareness and incoming attacks', () => {
   });
 });
 
-describe('Legion bursts and dodging', () => {
+describe('Tide bursts and dodging', () => {
+  it('warns before a Squall ripple, splits damage between rockets and then reloads', async () => {
+    const f = await encounter('squall');
+    try {
+      f.tick(310);
+      f.place(-20);
+      f.tick(60);
+      expect(f.shots).toHaveLength(0);
+      expect(f.status().charging).toBe(1);
+      f.tick(200);
+      expect(f.shots).toHaveLength(3);
+      expect(f.shots[2]! - f.shots[0]!).toBe(24);
+      expect(f.damage).toEqual([5, 5, 5]);
+    } finally {
+      f.dispose();
+    }
+  });
   it.each([
-    ['grauwolf', 'standard', 3],
-    ['phonix', 'standard', 4],
-    ['grauwolf', 'hard', 4],
-    ['phonix', 'hard', 5],
+    ['maul', 'standard', 3],
+    ['stiletto', 'standard', 4],
+    ['maul', 'hard', 4],
+    ['stiletto', 'hard', 5],
   ] as const)(
     'gives %s on %s a short volley followed by a real pause',
     async (id, threat, count) => {
@@ -270,7 +286,7 @@ describe('Legion bursts and dodging', () => {
   });
 
   it('cancels the rest of a burst as soon as cover breaks sight', async () => {
-    const f = await encounter('grauwolf');
+    const f = await encounter('maul');
     try {
       f.place(-30);
       for (let i = 0; i < 100 && !f.shots.length; i++) f.tick(1);
@@ -287,7 +303,7 @@ describe('Legion bursts and dodging', () => {
   });
 
   it('moves out of the actual shot path, takes normal damage and cannot dodge again immediately', async () => {
-    const f = await encounter('phonix');
+    const f = await encounter('stiletto');
     try {
       f.place(-53);
       f.tick(20);
@@ -313,7 +329,7 @@ describe('Legion bursts and dodging', () => {
   });
 
   it('can sidestep a minigun stream after taking the first hits, choosing the unobstructed side', async () => {
-    const f = await encounter('phonix');
+    const f = await encounter('stiletto');
     try {
       f.physics.createBoxBody({
         position: { x: -3, y: 2, z: 0 },
@@ -336,7 +352,7 @@ describe('Legion bursts and dodging', () => {
   });
 
   it('can decline a dodge and never rerolls every frame, even under continuous fire', async () => {
-    const f = await encounter('phonix', 'standard', 'guard');
+    const f = await encounter('stiletto', 'standard', 'guard');
     try {
       const dir = new THREE.Vector3(0, 0, 1);
       for (let frame = 0; frame < 100; frame++) {
@@ -361,12 +377,12 @@ describe('Legion bursts and dodging', () => {
       const origin = new THREE.Vector3(8, 2, 0);
       const dir = new THREE.Vector3(0, 0, -1);
       incoming.spawnRemotePulse(origin, dir, 0.2, undefined, 29, 0.2);
-      const pulse = f.engagement.group.getObjectByName('Legion pulse')!;
+      const pulse = f.engagement.group.getObjectByName('Tide pulse')!;
       expect(pulse.scale.z).toBeLessThan(1);
       f.tick(1);
       expect(pulse.parent).toBeNull();
       incoming.spawnRemotePulse(origin, dir, 10, undefined, 29, 1);
-      expect(f.engagement.group.getObjectByName('Legion pulse')).toBe(pulse);
+      expect(f.engagement.group.getObjectByName('Tide pulse')).toBe(pulse);
       expect(pulse.scale.z).toBeGreaterThan(1);
       expect(pulse.children).toHaveLength(1);
       f.engagement.reset();
@@ -377,7 +393,7 @@ describe('Legion bursts and dodging', () => {
   });
 
   it('stays put with no safe side and cannot see an incoming shot through a wall', async () => {
-    const f = await encounter('phonix');
+    const f = await encounter('stiletto');
     try {
       f.place(-35);
       f.tick(10);

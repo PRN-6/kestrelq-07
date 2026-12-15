@@ -32,6 +32,15 @@ export class RainCover {
       }
     }
   }
+
+  /** True when a static roof sits overhead at this world point. */
+  roofAbove(x: number, y: number, z: number): boolean {
+    const i = Math.floor(x);
+    const j = Math.floor(z);
+    if (i < -HALF || i >= HALF || j < -HALF || j >= HALF) return false;
+    const raw = this.heights[(j + HALF) * SIZE + i + HALF] ?? 0;
+    return raw > 0 && y < raw * 0.5 - 8;
+  }
 }
 
 const vertex =

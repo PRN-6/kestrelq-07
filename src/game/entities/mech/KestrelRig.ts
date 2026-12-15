@@ -8,12 +8,7 @@ import { MinigunRig } from './MinigunRig';
 export const KESTREL_URLS = ['', '-lod1', '-lod2'].map(
   (suffix) => '/assets/models/mech/q07/player-mech' + suffix + '.glb',
 );
-export const M1A4_URLS = ['', '-lod1', '-lod2'].map(
-  (suffix) => '/assets/models/mech/player-mech' + suffix + '.glb',
-);
-// Select the rig before loading so only one set of LODs occupies GPU memory.
-export const isKestrel = new URLSearchParams(globalThis.location?.search).get('mech') === 'q07';
-export const unitName = isKestrel ? 'Q-07 Kestrel' : 'M1A4 Juggernaut';
+export const unitName = 'Q-07 Kestrel';
 export const LIMITS = {
   height: [-0.28, 0.32],
   pitch: [-4, 4],
@@ -404,24 +399,24 @@ export class KestrelModels {
   readonly minigun: MinigunRig;
   private active = 0;
 
-  constructor(readonly levels: KestrelRig[]) {
-    this.object.name = unitName;
+  constructor(
+    readonly levels: KestrelRig[],
+    name = unitName,
+  ) {
+    this.object.name = name;
     for (const level of levels) this.object.add(level.root);
     this.minigun = new MinigunRig(levels.map((level) => level.handles.chassis));
     this.select(0);
   }
 
-  static async load(
-    assets: AssetManager,
-    urls: readonly string[] = isKestrel ? KESTREL_URLS : M1A4_URLS,
-  ) {
+  static async load(assets: AssetManager, urls: readonly string[] = KESTREL_URLS, name = unitName) {
     const levels = await Promise.all(
       urls.map(async (url) => {
         const { scene } = await assets.loadGLTF(url);
         return new KestrelRig(scene.clone());
       }),
     );
-    return new KestrelModels(levels);
+    return new KestrelModels(levels, name);
   }
 
   get rig() {
@@ -441,6 +436,9 @@ export class KestrelModels {
 
   /** Independent transforms for the review stage, sharing the AssetManager GPU resources. */
   duplicate() {
-    return new KestrelModels(this.levels.map((level) => new KestrelRig(level.root.clone())));
+    return new KestrelModels(
+      this.levels.map((level) => new KestrelRig(level.root.clone())),
+      this.object.name,
+    );
   }
 }

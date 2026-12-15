@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Vector3Snapshot } from '@/types/engine';
-import type { PilotView } from './LegionCommand';
+import type { PilotView } from './TideCommand';
 
 export interface Sighting {
   readonly seat: number;

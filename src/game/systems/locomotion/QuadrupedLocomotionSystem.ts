@@ -1,7 +1,7 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
-import type { KestrelRig, WorldFootTarget } from '@/game/entities/mech/KestrelRig';
+import { LIMITS, type KestrelRig, type WorldFootTarget } from '@/game/entities/mech/KestrelRig';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import {
@@ -86,6 +86,15 @@ interface LegStepState {
   readonly stepTargetNormal: THREE.Vector3;
   readonly outputSolePos: THREE.Vector3;
   readonly outputNormal: THREE.Vector3;
+  /** Where the foot left the ground on a jump: it keeps pushing there a moment. */
+  readonly takeoffPos: THREE.Vector3;
+  /** Where the foot was in the air when the machine landed; it eases down from there. */
+  readonly landFrom: THREE.Vector3;
+  /** Seconds since that landing. */
+  landAge: number;
+  /** Vertical speed of the drawn foot last frame, m/s, so a sudden skid can turn it round smoothly. */
+  footSpeedY: number;
+  lastFootY?: number;
   isStepping: boolean;
   stepProgress: number;
   swingBeats: number;
@@ -129,7 +138,48 @@ const SKID_REACH = 0.42;
 const SKID_SPLAY = 0.13;
 const SCRAPE_METRES = 0.42;
 
+/** After a jump leaves the ground the feet keep pushing on it this long, in seconds. */
+const PUSH_OFF_SECONDS = 0.1;
+/** Falling feet reach this far below their flight pose for ground coming up under them, in metres. */
+const LANDING_REACH = 0.45;
+/** Feet ease the last of the way onto the ground over this long after a landing, in seconds. */
+const LANDING_BLEND_SECONDS = 0.07;
+/**
+ * The landing dip is a damped spring kicked downward, so the hull keeps
+ * sinking through the touchdown instead of dropping in one frame. A full-force
+ * landing starts it at this speed (m/s) and this pitch rate (deg/s).
+ */
+const LAND_SPRING_RAD_S = 12;
+const LAND_DAMPING = 0.7;
+const LAND_DIP_MPS = 3;
+const LAND_PITCH_DEG_S = 76;
+/** The jump crouch lets go at this rate after launch (1/s). */
+const COIL_RELEASE = 24;
+
 const UP = new THREE.Vector3(0, 1, 0);
+const DOWN = { x: 0, y: -1, z: 0 };
+
+/** One step of a damped spring pulled to rest, split so low frame rates stay stable. */
+function springToRest(value: number, velocity: number, dt: number): [number, number] {
+  const steps = Math.ceil(dt / (1 / 240));
+  const h = dt / steps;
+  const k = LAND_SPRING_RAD_S;
+  for (let i = 0; i < steps; i++) {
+    velocity += (-k * k * value - 2 * LAND_DAMPING * k * velocity) * h;
+    value += velocity * h;
+  }
+  return [value, velocity];
+}
+
+/**
+ * Clamps like a rubber bump stop: unchanged well inside the range, then
+ * easing into each end instead of hitting it in one frame.
+ */
+function cushion(value: number, lo: number, hi: number, knee: number): number {
+  if (value < lo + knee) return lo + knee * Math.exp((value - lo - knee) / knee);
+  if (value > hi - knee) return hi - knee * Math.exp((hi - knee - value) / knee);
+  return value;
+}
 
 function smoothstep(t: number): number {
   const c = clamp(t, 0, 1);
@@ -173,11 +223,30 @@ export class QuadrupedLocomotionSystem {
   private sliding = false;
   private crouch = 0;
   private idleTime = 0;
+  /** Weight shifts that follow the raised feet, eased so they never cut off in one frame. */
+  private swingRollDeg = 0;
+  private stridePitchDeg = 0;
   private settleTime = 1;
   private settleStrength = 0;
   private bobCompression = 0;
+  private bobVelocity = 0;
   private airChassisPitchDeg = 0;
   private landingRecoilPitchDeg = 0;
+  private landingPitchVelocity = 0;
+  /** The jump crouch, held on briefly after launch so the hull uncoils. */
+  private coil = 0;
+  /**
+   * Leaving or meeting the ground changes how the hull height is measured;
+   * the difference is carried and fades out, so the hull never jumps a frame.
+   */
+  private heightCarry = 0;
+  private lastHullY?: number;
+  private hullSpeed = 0;
+  private airTime = 0;
+  /** This flight began with a jump, so the feet push off before they tuck. */
+  private launched = false;
+  /** The hull has started to follow the leap (once per jump). */
+  private launchFollowed = false;
   private cablePitchDeg = 0;
   private cableRollDeg = 0;
   /** 0 free, 1 hanging from or reeled in on a grapple cable. */
@@ -206,6 +275,10 @@ export class QuadrupedLocomotionSystem {
       stepTargetNormal: new THREE.Vector3(0, 1, 0),
       outputSolePos: new THREE.Vector3(),
       outputNormal: new THREE.Vector3(0, 1, 0),
+      takeoffPos: new THREE.Vector3(),
+      landFrom: new THREE.Vector3(),
+      landAge: Infinity,
+      footSpeedY: 0,
       isStepping: false,
       stepProgress: 1,
       swingBeats: 1,
@@ -269,6 +342,9 @@ export class QuadrupedLocomotionSystem {
       state.isStepping = false;
       state.stepProgress = 1;
       state.swingToePitchDeg = 0;
+      state.landAge = Infinity;
+      state.footSpeedY = 0;
+      state.lastFootY = undefined;
     }
 
     this.lastRoot.copy(rootPosition);
@@ -283,9 +359,13 @@ export class QuadrupedLocomotionSystem {
     this.sliding = false;
     this.settleTime = 1;
     this.settleStrength = 0;
-    this.bobCompression = 0;
+    this.bobCompression = this.bobVelocity = 0;
+    this.swingRollDeg = this.stridePitchDeg = 0;
     this.airChassisPitchDeg = 0;
-    this.landingRecoilPitchDeg = 0;
+    this.landingRecoilPitchDeg = this.landingPitchVelocity = 0;
+    this.coil = this.airTime = this.heightCarry = this.hullSpeed = 0;
+    this.lastHullY = undefined;
+    this.launched = this.launchFollowed = false;
     this.cablePitchDeg = this.cableRollDeg = this.cableHold = 0;
     this.onWall = false;
     this.wasGrounded = true;
@@ -330,33 +410,44 @@ export class QuadrupedLocomotionSystem {
     this.crouch = damp(this.crouch, input.grounded ? smoothstep(speed / 7) : 0, 9, dt);
     this.idleTime += dt;
 
-    // Touchdown shock impact: snap all 4 feet wide onto sloped terrain and drive chassis squash.
+    const contactChanged = this.wasGrounded !== input.grounded;
+    // Touchdown: every foot plants on the ground below it and the hull sinks into the landing.
     if (!this.wasGrounded && input.grounded) {
       const impact = clamp(input.landingImpactIntensity || 0.35, 0.15, 1.0);
       this.snapFeetOnTouchdown(rig, input, impact);
       this.settleTime = 0;
       this.settleStrength = impact;
-      this.bobCompression = Math.min(0.25, Math.max(this.bobCompression, impact * 0.24));
-      this.landingRecoilPitchDeg = Math.min(
-        3.2,
-        Math.max(this.landingRecoilPitchDeg, impact * 2.9),
-      );
+      this.kickLanding(impact);
+    } else if (this.wasGrounded && !input.grounded) {
+      // Takeoff: a jump keeps its feet on the ground a moment while the legs extend.
+      this.airTime = 0;
+      this.launched = jumpPhase === 'launch' || (input.verticalSpeedMps ?? 0) > 2.2;
+      this.launchFollowed = false;
+      for (const id of LEG_IDS) this.states[id].takeoffPos.copy(this.states[id].outputSolePos);
     }
     this.wasGrounded = input.grounded;
-
-    if (input.landingImpactIntensity > 0) {
-      this.bobCompression = Math.min(
-        0.25,
-        Math.max(this.bobCompression, input.landingImpactIntensity * 0.24),
-      );
-      this.landingRecoilPitchDeg = Math.min(
-        3.2,
-        Math.max(this.landingRecoilPitchDeg, input.landingImpactIntensity * 2.9),
-      );
+    if (input.landingImpactIntensity > 0) this.kickLanding(input.landingImpactIntensity);
+    // The body is flung up in one physics step. Once it visibly rises, the
+    // hull trails it a beat while the legs straighten, spreading the kick.
+    if (this.launched && !this.launchFollowed && !input.grounded && this.travel.y > 0) {
+      this.launchFollowed = true;
+      this.bobVelocity = Math.max(this.bobVelocity, 0.3 * (input.verticalSpeedMps ?? 6));
     }
 
-    this.bobCompression = damp(this.bobCompression, 0, input.boosting ? 13 : 10, dt);
-    this.landingRecoilPitchDeg = damp(this.landingRecoilPitchDeg, 0, 10, dt);
+    [this.bobCompression, this.bobVelocity] = springToRest(
+      this.bobCompression,
+      this.bobVelocity,
+      dt,
+    );
+    [this.landingRecoilPitchDeg, this.landingPitchVelocity] = springToRest(
+      this.landingRecoilPitchDeg,
+      this.landingPitchVelocity,
+      dt,
+    );
+    this.bobCompression = clamp(this.bobCompression, -0.08, 0.26);
+    this.landingRecoilPitchDeg = clamp(this.landingRecoilPitchDeg, -1.5, 3.4);
+    // The crouch lets go over a few frames instead of popping the hull up at launch.
+    this.coil = jumpPhase === 'windup' ? windup : damp(this.coil, 0, COIL_RELEASE, dt);
 
     // A cable leans the hull toward its pull: hanging, the side it hangs
     // from rises; dragged on its feet, it braces back against the line.
@@ -394,21 +485,30 @@ export class QuadrupedLocomotionSystem {
       this.airChassisPitchDeg = damp(this.airChassisPitchDeg, 0, 10, dt);
       this.wallGait(rig, input, input.frame, dt);
     } else if (input.grounded) {
+      this.airTime = 0;
       this.airChassisPitchDeg = damp(this.airChassisPitchDeg, 0, 14, dt);
       if (skid > 0.25) this.slideFeet(rig, input, dt, speed);
       else {
         this.sliding = false;
         this.updateGroundGait(rig, input, dt, speed, yawRate, mode, jumpPhase === 'windup');
       }
+      this.easeFeetOntoGround(dt);
     } else {
       this.sliding = false;
       this.beatsUntilLift = 0;
       this.moving = false;
-      // Airborne multi-stage jump kinematics: launch kick -> apex tuck -> descent brace.
-      const targetAirPitch = jumpPhase === 'launch' ? 5.9 : jumpPhase === 'descent' ? -5.1 : 0.4;
+      this.airTime += dt;
+      // The flight poses blend on vertical speed: push-off -> tuck at the top -> reach for the ground.
+      const vy =
+        input.verticalSpeedMps ?? (jumpPhase === 'launch' ? 6 : jumpPhase === 'descent' ? -6 : 0);
+      const rising = smoothstep((vy - 1) / 5);
+      const falling = smoothstep((-vy - 1) / 5);
+      const hanging = 1 - rising - falling;
+      const targetAirPitch = 5.9 * rising - 5.1 * falling + 0.4 * hanging;
       this.airChassisPitchDeg = damp(this.airChassisPitchDeg, targetAirPitch, 10, dt);
 
       const clearance = input.groundClearanceMeters ?? 2.0;
+      const push = this.launched ? 1 - smoothstep(this.airTime / PUSH_OFF_SECONDS) : 0;
 
       for (const link of rig.links) {
         const id = link.leg.id;
@@ -425,30 +525,14 @@ export class QuadrupedLocomotionSystem {
           this.tempIdealWorld,
         );
 
-        let scaleXZ: number;
-        let localZPush: number;
-        let localYOffset: number;
-        let toeDeg: number;
-
-        if (jumpPhase === 'launch') {
-          // Violent downward & trailing thruster push-off extension.
-          scaleXZ = 0.95;
-          localZPush = 0.28;
-          localYOffset = -0.18;
-          toeDeg = -11;
-        } else if (jumpPhase === 'apex') {
-          // Compact mid-air fold underneath hull armor.
-          scaleXZ = 0.84;
-          localZPush = isFront ? -0.06 : 0.08;
-          localYOffset = 0.23;
-          toeDeg = 4;
-        } else {
-          // Descent landing brace: wide stable reach forward/downward anticipating ground impact.
-          scaleXZ = 1.1;
-          localZPush = isFront ? -0.22 : 0.08;
-          localYOffset = -clamp(Math.min(0.18, Math.max(0.02, clearance - 0.1)), 0.02, 0.18);
-          toeDeg = 7;
-        }
+        // Rising: legs trail down and back from the push-off. At the top: a
+        // compact fold under the hull. Falling: a wide brace reaching forward.
+        let scaleXZ = 0.95 * rising + 0.84 * hanging + 1.1 * falling;
+        let localZPush =
+          0.28 * rising + (isFront ? -0.06 : 0.08) * hanging + (isFront ? -0.22 : 0.08) * falling;
+        let localYOffset =
+          -0.18 * rising + 0.23 * hanging - clamp(clearance - 0.1, 0.02, 0.18) * falling;
+        let toeDeg = -11 * rising + 4 * hanging + 7 * falling;
 
         // On the cable the legs fold up out of the way and trail behind the
         // pull. Hanging still, they dangle lower.
@@ -476,18 +560,32 @@ export class QuadrupedLocomotionSystem {
           input.rootPosition.z + (this.tempIdealWorld.z - input.rootPosition.z) * scaleXZ;
 
         this.tempLocalOffset
-          .set(
-            (isLeft ? -1 : 1) * (jumpPhase === 'descent' ? 0.08 : 0) + trail,
-            localYOffset,
-            localZPush,
-          )
+          .set((isLeft ? -1 : 1) * 0.08 * falling + trail, localYOffset, localZPush)
           .applyQuaternion(this.tempYawQuat);
         this.tempIdealWorld.add(this.tempLocalOffset);
+
+        // A foot never aims below the ground. Falling, it stretches down for
+        // ground that is close, so the pads meet it before the hull lands.
+        const ground = this.groundBelow(
+          this.tempIdealWorld.x,
+          this.tempIdealWorld.z,
+          input.rootPosition.y + 2.2,
+        );
+        if (ground !== null) {
+          const height = this.tempIdealWorld.y - ground;
+          const reach = falling * (1 - hold) * smoothstep(2 - height / LANDING_REACH);
+          this.tempIdealWorld.y = Math.max(
+            ground,
+            this.tempIdealWorld.y - Math.min(height, LANDING_REACH) * reach,
+          );
+        }
 
         // Carry the pose with the chassis first, so fast leaps cannot leave
         // the feet trailing behind in world space.
         const airLerp = 1 - Math.exp(-17 * dt);
         state.outputSolePos.add(this.travel).lerp(this.tempIdealWorld, airLerp);
+        // Just after a jump the feet are still shoving on the ground.
+        if (push > 0) state.outputSolePos.lerp(state.takeoffPos, push);
         state.outputNormal.set(0, 1, 0);
         state.swingToePitchDeg = damp(state.swingToePitchDeg, toeDeg, 12, dt);
         state.plantedWorldPos.copy(state.outputSolePos);
@@ -514,10 +612,12 @@ export class QuadrupedLocomotionSystem {
       fr = arc('FR'),
       rl = arc('RL'),
       rr = arc('RR');
-    const swingBalanceRoll = (fr - fl) * 0.85 + (rr - rl) * 0.25;
-    const stridePitchWaveDeg = (fl + fr - rl - rr) * 1.1 - 3.1 * this.runBlend;
+    this.swingRollDeg = damp(this.swingRollDeg, (fr - fl) * 0.85 + (rr - rl) * 0.25, 25, dt);
+    this.stridePitchDeg = damp(this.stridePitchDeg, (fl + fr - rl - rr) * 1.1, 25, dt);
+    const swingBalanceRoll = this.swingRollDeg;
+    const stridePitchWaveDeg = this.stridePitchDeg - 3.1 * this.runBlend;
 
-    const windupPitchDeg = jumpPhase === 'windup' ? -2.4 * windup : 0;
+    const windupPitchDeg = -2.4 * this.coil;
     const recoilPitch = input.recoilPitchDeg ?? 0;
     const recoilRoll = input.recoilRollDeg ?? 0;
     const recoilDrop = input.recoilDropMeters ?? 0;
@@ -530,7 +630,7 @@ export class QuadrupedLocomotionSystem {
       this.crouch * 0.055 -
       this.brace * 0.19 -
       0.127 * rebound -
-      windup * 0.082;
+      this.coil * 0.082;
     const totalPitchDeg =
       input.terrainPitchDeg -
       accelPitchDeg +
@@ -554,6 +654,8 @@ export class QuadrupedLocomotionSystem {
     const feetTargets = {} as Record<LegId, WorldFootTarget>;
     for (const id of LEG_IDS) {
       const s = this.states[id];
+      if (s.lastFootY !== undefined) s.footSpeedY = (s.outputSolePos.y - s.lastFootY) / dt;
+      s.lastFootY = s.outputSolePos.y;
       feetTargets[id] = {
         soleWorldPos: s.outputSolePos,
         worldNormal: s.outputNormal,
@@ -562,10 +664,20 @@ export class QuadrupedLocomotionSystem {
       };
     }
 
+    // The rig stops the hull hard at its travel limits; arrive there softly.
+    const heightOffset = cushion(totalHeightOffset, ...LIMITS.height, 0.09);
+    this.heightCarry = damp(this.heightCarry, 0, 16, dt);
+    // Carry on at the speed it had, so the hull neither jumps nor stalls a frame.
+    if (contactChanged && !clinging && this.lastHullY !== undefined)
+      this.heightCarry =
+        this.lastHullY + this.hullSpeed * dt - (input.rootPosition.y + heightOffset);
+    const hullY = input.rootPosition.y + heightOffset + this.heightCarry;
+    if (this.lastHullY !== undefined) this.hullSpeed = (hullY - this.lastHullY) / dt;
+    this.lastHullY = hullY;
     rig.applyLocomotion({
-      chassisHeightOffset: totalHeightOffset,
-      chassisPitchDeg: totalPitchDeg,
-      chassisRollDeg: totalRollDeg,
+      chassisHeightOffset: heightOffset + this.heightCarry,
+      chassisPitchDeg: cushion(totalPitchDeg, -11, 11, 3),
+      chassisRollDeg: cushion(totalRollDeg, -11, 11, 3),
       feet: feetTargets,
     });
 
@@ -634,7 +746,10 @@ export class QuadrupedLocomotionSystem {
   ): void {
     const n = this.wallNormal.set(0, 1, 0).applyQuaternion(frame);
     // Feet reach a little ahead of where the hull is going.
-    this.wallLead.copy(this.travel).multiplyScalar(0.12 / dt).clampLength(0, 0.45);
+    this.wallLead
+      .copy(this.travel)
+      .multiplyScalar(0.12 / dt)
+      .clampLength(0, 0.45);
     const grab = !this.onWall;
     this.onWall = true;
     const stepping = [false, false];
@@ -647,7 +762,12 @@ export class QuadrupedLocomotionSystem {
       const s = this.states[id];
       const isFront = id === 'FL' || id === 'FR';
       s.outputYaw = input.chassisYawRad;
-      this.computeIdealWorldFoot(link.restSoleLocal, input.rootPosition, frame, this.tempIdealWorld);
+      this.computeIdealWorldFoot(
+        link.restSoleLocal,
+        input.rootPosition,
+        frame,
+        this.tempIdealWorld,
+      );
       this.tempIdealWorld.add(this.wallLead);
       if (grab) {
         s.isStepping = true;
@@ -706,6 +826,13 @@ export class QuadrupedLocomotionSystem {
       this.tempIdealWorld.z =
         input.rootPosition.z +
         (this.tempIdealWorld.z - input.rootPosition.z) * (1.04 + impact * 0.055);
+      // A pad already reaching down near that spot plants where it is: sliding
+      // it across would read as skating. The settling steps tidy the stance.
+      const out = state.outputSolePos;
+      if (Math.hypot(out.x - this.tempIdealWorld.x, out.z - this.tempIdealWorld.z) < 0.45) {
+        this.tempIdealWorld.x = out.x;
+        this.tempIdealWorld.z = out.z;
+      }
 
       this.sampleGroundAt(
         this.tempIdealWorld.x,
@@ -722,10 +849,45 @@ export class QuadrupedLocomotionSystem {
       state.stepProgress = 1;
       state.plantedWorldPos.copy(this.tempRayHitPos);
       state.plantedNormal.copy(this.tempRayHitNorm);
-      state.outputSolePos.copy(this.tempRayHitPos);
+      // The pad eases down from where it hung instead of teleporting.
+      state.landFrom.copy(state.outputSolePos);
+      state.landAge = 0;
+      state.outputSolePos.copy(state.landFrom);
       state.outputNormal.copy(this.tempRayHitNorm);
       state.swingToePitchDeg = 0;
     }
+  }
+
+  /** Kicks the landing springs: the hull keeps sinking through the touchdown, nose dipping. */
+  private kickLanding(impact: number): void {
+    const force = clamp(impact, 0, 1);
+    this.bobVelocity = Math.max(this.bobVelocity, force * LAND_DIP_MPS);
+    this.landingPitchVelocity = Math.max(this.landingPitchVelocity, force * LAND_PITCH_DEG_S);
+  }
+
+  /** Pads still settling after a landing finish the last few centimetres smoothly. */
+  private easeFeetOntoGround(dt: number): void {
+    for (const id of LEG_IDS) {
+      const s = this.states[id];
+      if (s.landAge >= LANDING_BLEND_SECONDS) continue;
+      s.landAge += dt;
+      if (s.isStepping) {
+        s.landAge = Infinity;
+        continue;
+      }
+      const t = smoothstep(s.landAge / LANDING_BLEND_SECONDS);
+      s.outputSolePos.lerpVectors(s.landFrom, s.plantedWorldPos, t);
+    }
+  }
+
+  /** Height of walkable ground under a point, or null when there is none in range. */
+  private groundBelow(x: number, z: number, fromY: number): number | null {
+    const hit = this.physicsWorld.castRay({ x, y: fromY, z }, DOWN, 40, {
+      solid: true,
+      filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
+      excludeRigidBody: this.excludeBody,
+    });
+    return hit && hit.normal.y >= 0.55 ? hit.point.y : null;
   }
 
   /** All four feet stay down, spread against the direction of travel. */
@@ -768,11 +930,10 @@ export class QuadrupedLocomotionSystem {
         this.tempRayHitPos,
         this.tempRayHitNorm,
       );
-      // A leg caught in mid-step stabs straight down into the ground.
-      s.outputSolePos.y = Math.max(
-        this.tempRayHitPos.y,
-        s.outputSolePos.y - (2.6 + s.stepLiftHeight * 6) * dt,
-      );
+      // A leg caught in mid-step stabs down into the ground, turning round
+      // from its swing over a couple of frames rather than in one.
+      s.footSpeedY = damp(s.footSpeedY, -(2.6 + s.stepLiftHeight * 6), 30, dt);
+      s.outputSolePos.y = Math.max(this.tempRayHitPos.y, s.outputSolePos.y + s.footSpeedY * dt);
       const down = s.outputSolePos.y - this.tempRayHitPos.y < 0.01;
       if (down && s.isStepping) {
         s.touchedDown = true;
@@ -846,7 +1007,8 @@ export class QuadrupedLocomotionSystem {
     }
 
     this.beatsUntilLift -= beats;
-    if (windup || this.settleTime <= 0.075) {
+    // A landing holds the feet a beat, but a machine landing at a run keeps running.
+    if (windup || this.settleTime <= 0.075 * (1 - smoothstep(speed / 9))) {
       this.beatsUntilLift = 0;
     } else if (this.beatsUntilLift <= 1e-6) {
       const index = moving ? this.nextPair : this.settlingPair(rig, input);

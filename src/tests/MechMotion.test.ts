@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { KestrelRig, M1A4_URLS, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
+import { KestrelRig, KESTREL_URLS } from '@/game/entities/mech/KestrelRig';
 import { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { QuadrupedLocomotionSystem } from '@/game/systems/locomotion/QuadrupedLocomotionSystem';
 import { ProxyMovementSystem } from '@/game/systems/movement/ProxyMovementSystem';
@@ -96,7 +96,7 @@ describe('Mech movement and presentation', () => {
       world.dispose();
     },
   );
-  it.each([M1A4_URLS[0]!, KESTREL_URLS[0]!])(
+  it.each([KESTREL_URLS[0]!])(
     'keeps soles above mud and holds a low stationary brace on %s',
     async (url) => {
       const rig = new KestrelRig((await parseKestrel(url)).scene);
@@ -158,7 +158,7 @@ describe('Mech movement and presentation', () => {
     const world = await PhysicsWorld.create();
     world.createStaticGround(200, 200);
     world.step(1 / 60);
-    const rig = new KestrelRig((await parseKestrel(M1A4_URLS[0]!)).scene);
+    const rig = new KestrelRig((await parseKestrel(KESTREL_URLS[0]!)).scene);
     const { rigidBody, collider } = world.createQuadrupedChassisBody({ x: 0, y: 1.34, z: 0 });
     const move = new ProxyMovementSystem(world);
     const gait = new QuadrupedLocomotionSystem(world, rigidBody);
@@ -212,7 +212,7 @@ describe('Mech movement and presentation', () => {
   });
   it('keeps a fast airborne fold synchronized with the chassis', async () => {
     const world = await PhysicsWorld.create();
-    const rig = new KestrelRig((await parseKestrel(M1A4_URLS[0]!)).scene);
+    const rig = new KestrelRig((await parseKestrel(KESTREL_URLS[0]!)).scene);
     const root = rig.root.position;
     const gait = new QuadrupedLocomotionSystem(world);
     gait.reset(rig, root, 0);

@@ -10,8 +10,8 @@ for (const [id, make] of Object.entries(UNITS)) {
   const t = performance.now();
   const { rig, ride } = make();
   const { bytes, triangles } = await writeGLB(rig, {
-    reach: id === 'mine' ? 0.4 : 0.34 + ride * 0.3,
-    error: id === 'dinosauria' ? 0.0016 * 2.2 : 0.0016,
+    reach: id === 'fuse' ? 0.4 : 0.34 + ride * 0.3,
+    error: id === 'colossus' ? 0.0016 * 2.2 : 0.0016,
     extras: { unitId: id },
   });
   const out = new URL(`../../../public/assets/models/enemies/${id}.glb`, import.meta.url);

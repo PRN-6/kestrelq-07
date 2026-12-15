@@ -9,7 +9,8 @@ export type InputAction =
   | 'grappleRight'
   | 'primaryFire'
   | 'aim'
-  | 'reload'
+  | 'ability'
+  | 'toggleThermal'
   | 'swapWeapon'
   | 'selectCannon'
   | 'selectMinigun'
@@ -35,7 +36,8 @@ export const DEFAULT_KEY_BINDINGS: InputBindingMap = {
   grappleRight: ['KeyE'],
   primaryFire: ['Mouse0'],
   aim: ['Mouse2'],
-  reload: ['KeyR'],
+  ability: ['KeyR'],
+  toggleThermal: ['KeyT'],
   swapWeapon: ['KeyF'],
   selectCannon: ['Digit1'],
   selectMinigun: ['Digit2'],
@@ -60,7 +62,8 @@ export const ACTION_LABELS: Record<InputAction, string> = {
   grappleRight: 'Right grapple / Release',
   primaryFire: 'Fire Selected Weapon',
   aim: 'Precision Sight Zoom',
-  reload: 'Reload (Reserved)',
+  ability: 'Activate Mech Ability',
+  toggleThermal: 'Longbow Scope · Thermal / Optical',
   swapWeapon: 'Swap Cannon / Minigun',
   selectCannon: 'Select Main Cannon',
   selectMinigun: 'Select Nose Minigun',
@@ -68,7 +71,7 @@ export const ACTION_LABELS: Record<InputAction, string> = {
   toggleDebug: 'Telemetry Overlay',
   toggleCameraMode: 'Toggle Camera Mode',
   toggleCockpit: 'Cockpit / Third-Person View',
-  toggleMap: 'Free Roam Map',
+  toggleMap: 'Valley Map',
   toggleTime: 'Day / Night',
   toggleRain: 'Clear / Rain',
   togglePhysicsDebug: 'Physics Collider Wireframe',
