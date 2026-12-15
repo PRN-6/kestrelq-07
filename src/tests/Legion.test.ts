@@ -55,6 +55,12 @@ describe('Legion enemy GLB contracts & multi-leg articulation', () => {
 
       expect(group0).toBe(spec.legCount / 2);
       expect(group1).toBe(spec.legCount / 2);
+      expect(rig.restChassisHeight).toBeCloseTo(spec.chassisRideHeight, 2);
+      if (unitId === 'dinosauria') {
+        const size = worldBounds(rig.root).getSize(new THREE.Vector3());
+        expect(size.y).toBeGreaterThan(7);
+        expect(size.z).toBeGreaterThan(10);
+      }
     });
 
     it('clamps turret yaw and pitch angles cleanly', () => {
@@ -78,7 +84,7 @@ describe('Legion enemy GLB contracts & multi-leg articulation', () => {
 });
 
 describe('LegionLocomotionSystem multi-gait walking & coaxial hydraulics', () => {
-  const gaitSamples: readonly LegionUnitId[] = ['ameise', 'mine', 'lowe', 'skorpion'];
+  const gaitSamples: readonly LegionUnitId[] = ['ameise', 'mine', 'lowe', 'dinosauria', 'skorpion'];
 
   it.each(gaitSamples)(
     'drives alternating gait steps and maintains piston alignment on %s',

@@ -103,7 +103,10 @@ export const LEGION_DEPLOYMENTS: readonly LegionDeployment[] = [
     cfg: {
       instanceId: 'dinosauria-heavy-05',
       spawn: { x: 0, y: 0, z: -42 },
-      initialYawRad: Math.PI,
+      patrolPoints: [
+        { x: -6, y: 0, z: -42 },
+        { x: 6, y: 0, z: -42 },
+      ],
     },
   },
   {

@@ -131,7 +131,7 @@ export class LegionCollapse {
       rig,
       this.targetPitch,
       this.targetRoll,
-      this.biped ? 0.02 : 0.03 * setup.hullRadius,
+      this.biped ? 0.02 : Math.min(0.08, 0.03 * setup.hullRadius),
       this.biped ? 0.05 : 0.006,
     );
 

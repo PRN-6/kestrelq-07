@@ -738,7 +738,9 @@ function dinosauria() {
     ],
     { fw: 0.39, tw: 0.285, foot: [0.64, 0.32], spur: 0.5 },
   );
-  return u;
+  const DINOSAURIA_SCALE = 2.2;
+  u.rig.scale(DINOSAURIA_SCALE);
+  return { ...u, ride: u.ride * DINOSAURIA_SCALE };
 }
 
 /** 06 — Artillery. An armoured tail arches over the back and carries the rail gun. */

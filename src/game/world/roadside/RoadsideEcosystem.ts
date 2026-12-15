@@ -117,7 +117,7 @@ const RESERVED_PADS: ReadonlyArray<readonly [number, number, number]> = [
   [11, -20, 3.4],
   [-4.5, -14, 2.8],
   [0, -28, 3.8],
-  [0, -42, 4.2],
+  [0, -42, 6.2],
   [22, -38, 3.6],
   [-21, -24, 3.4],
 ];

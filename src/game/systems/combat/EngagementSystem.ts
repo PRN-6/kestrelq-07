@@ -330,7 +330,7 @@ export class EngagementSystem {
 
   private destroy(unit: EnemyUnit, push: THREE.Vector3): void {
     const at = unit.getCorePosition(new THREE.Vector3());
-    const scale = clamp(unit.spec.hullRadius / 1.4, 0.45, 1.5);
+    const scale = clamp(unit.spec.hullRadius / 1.4, 0.45, 2.4);
     this.effects.impact(at, new THREE.Vector3(0, 1, 0));
     this.smoke.burst(at, scale);
     this.debris.scatter(at, push, scale, Math.round(8 + scale * 9));
@@ -343,7 +343,7 @@ export class EngagementSystem {
     if (ratio > SMOKING_RATIO) return;
     unit.getCorePosition(this.anchor);
     const { x, y, z } = this.anchor;
-    const scale = clamp(unit.spec.hullRadius / 1.4, 0.5, 1.45);
+    const scale = clamp(unit.spec.hullRadius / 1.4, 0.5, 2.4);
     if (!unit.isDestroyed) {
       // Crippled but still walking: a thin trail that thickens with damage.
       clock.smoke += dt * (2.5 + (1 - ratio) * 4);

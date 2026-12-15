@@ -619,24 +619,26 @@ export class EnemyUnit implements EnemyUnitEntity {
 
     // Sample ground support height and slope around hull footprint.
     const rayY = pos.y + 0.85;
+    const rayLength = Math.max(3.5, this.spec.chassisRideHeight + 2.2);
+    const footSpan = Math.max(1.2, this.spec.hullRadius * 0.52);
     const centerHit = this.physicsWorld.castRay(
       { x: pos.x, y: rayY, z: pos.z },
       { x: 0, y: -1, z: 0 },
-      3.5,
+      rayLength,
       {
         solid: true,
         filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
         excludeRigidBody: this.physicsBody.rigidBody,
       },
     );
-    const frontX = pos.x - Math.sin(this.yawRad) * 1.2;
-    const frontZ = pos.z - Math.cos(this.yawRad) * 1.2;
-    const rearX = pos.x + Math.sin(this.yawRad) * 1.2;
-    const rearZ = pos.z + Math.cos(this.yawRad) * 1.2;
+    const frontX = pos.x - Math.sin(this.yawRad) * footSpan;
+    const frontZ = pos.z - Math.cos(this.yawRad) * footSpan;
+    const rearX = pos.x + Math.sin(this.yawRad) * footSpan;
+    const rearZ = pos.z + Math.cos(this.yawRad) * footSpan;
     const frontHit = this.physicsWorld.castRay(
       { x: frontX, y: rayY, z: frontZ },
       { x: 0, y: -1, z: 0 },
-      3.5,
+      rayLength,
       {
         solid: true,
         filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
@@ -646,7 +648,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     const rearHit = this.physicsWorld.castRay(
       { x: rearX, y: rayY, z: rearZ },
       { x: 0, y: -1, z: 0 },
-      3.5,
+      rayLength,
       {
         solid: true,
         filterGroups: COLLISION_GROUPS.GROUND_RAY_FILTER,
@@ -666,7 +668,7 @@ export class EnemyUnit implements EnemyUnitEntity {
     const rearY = rearHit && rearHit.normal.y >= 0.5 ? rearHit.point.y : this.supportGroundY;
     this.terrainPitchDeg = damp(
       this.terrainPitchDeg,
-      clamp(radToDeg(Math.atan2(frontY - rearY, 2.4)), -10, 10),
+      clamp(radToDeg(Math.atan2(frontY - rearY, footSpan * 2)), -10, 10),
       8,
       fixedDt,
     );

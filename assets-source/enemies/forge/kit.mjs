@@ -620,6 +620,22 @@ export class Rig {
     n.part = new Part();
     return n;
   }
+  /** Uniformly scales node offsets and vertex positions across the whole rig. */
+  scale(factor) {
+    const scaled = new Set();
+    for (const n of this.nodes) {
+      n.position.multiplyScalar(factor);
+      n.local = new Matrix4().compose(n.position, n.turn, V(1, 1, 1));
+      n.world = n.parent ? n.parent.world.clone().multiply(n.local) : n.local.clone();
+      if (!n.part) continue;
+      for (const c of n.part.corners) {
+        if (scaled.has(c.p)) continue;
+        scaled.add(c.p);
+        c.p.multiplyScalar(factor);
+      }
+    }
+    return this;
+  }
 }
 
 /**
@@ -656,7 +672,7 @@ function reduce(verts, index, error = 0.0016) {
   return { verts: kept, index: packed };
 }
 
-export async function writeGLB(rig, { reach = 0.8, extras = {} } = {}) {
+export async function writeGLB(rig, { reach = 0.8, error = 0.0016, extras = {} } = {}) {
   await MeshoptSimplifier.ready;
   bakeOcclusion(rig.nodes, reach);
   const chunks = [];
@@ -706,7 +722,7 @@ export async function writeGLB(rig, { reach = 0.8, extras = {} } = {}) {
         if (tri[0] !== tri[1] && tri[1] !== tri[2] && tri[2] !== tri[0]) index.push(...tri);
       }
       if (!index.length) continue;
-      const reduced = reduce(verts, index);
+      const reduced = reduce(verts, index, error);
       verts = reduced.verts;
       index = reduced.index;
       triangles += index.length / 3;

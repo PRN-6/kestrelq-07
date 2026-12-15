@@ -130,10 +130,11 @@ export class LegionLocomotionSystem {
     this.bobCompression = damp(this.bobCompression, 0, 10, dt);
 
     const isBiped = rig.links.length <= 2;
-    const stepDuration = clamp(0.28 - speed * 0.012, 0.16, 0.28);
-    const leadTime = clamp(stepDuration * 0.56, 0.08, 0.16);
-    const triggerRadius = isBiped ? 0.18 : speed > 0.3 ? 0.3 : 0.18;
-    const baseLift = isBiped ? 0.2 : 0.26;
+    const rigScale = Math.max(1, rig.restChassisHeight / 1.55);
+    const stepDuration = clamp((0.28 - speed * 0.012) * Math.sqrt(rigScale), 0.16, 0.42);
+    const leadTime = clamp(stepDuration * 0.56, 0.08, 0.22);
+    const triggerRadius = (isBiped ? 0.18 : speed > 0.3 ? 0.3 : 0.18) * rigScale;
+    const baseLift = (isBiped ? 0.2 : 0.26) * rigScale;
 
     const errors = new Map<string, number>();
     const ideals = new Map<string, THREE.Vector3>();
@@ -257,7 +258,7 @@ export class LegionLocomotionSystem {
         const dx = state.plantedWorldPos.x - ideal.x;
         const dz = state.plantedWorldPos.z - ideal.z;
         const dist = Math.hypot(dx, dz);
-        const maxTether = isBiped ? 0.48 : 0.75;
+        const maxTether = (isBiped ? 0.48 : 0.75) * rigScale;
         if (dist > maxTether && dist > 1e-4) {
           const pull = (dist - maxTether) / dist;
           state.plantedWorldPos.x -= dx * pull;
