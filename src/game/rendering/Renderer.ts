@@ -6,6 +6,7 @@ import type {
 } from '@/types/engine';
 import { clamp } from '@/utils/math';
 import { createGameContext, describeGraphicsDevice } from './GraphicsDevice';
+import { GpuTimer } from './GpuTimer';
 
 export interface RendererDrawStats {
   readonly drawCalls: number;
@@ -17,6 +18,8 @@ export interface RendererDrawStats {
 export class Renderer {
   readonly instance: THREE.WebGLRenderer;
   readonly canvas: HTMLCanvasElement;
+  /** Graphics card time per frame, for the adaptive resolution. */
+  readonly gpuTimer: GpuTimer;
 
   private container: HTMLElement;
   private viewportWidth = 1;
@@ -47,6 +50,7 @@ export class Renderer {
     this.canvas.style.display = 'block';
     this.canvas.setAttribute('data-testid', 'game-canvas');
 
+    this.gpuTimer = new GpuTimer(this.instance.getContext());
     // Count all passes (including shadows), even with EffectComposer.
     this.instance.info.autoReset = false;
     this.instance.outputColorSpace = THREE.SRGBColorSpace;
@@ -59,6 +63,7 @@ export class Renderer {
 
     this.contextLostHandler = (event: Event) => {
       event.preventDefault();
+      this.gpuTimer.reset();
       onContextLost?.();
     };
     this.contextRestoredHandler = () => {
@@ -168,6 +173,7 @@ export class Renderer {
       this.contextRestoredHandler = null;
     }
 
+    this.gpuTimer.dispose();
     this.instance.dispose();
     if (this.canvas.parentElement === this.container) {
       this.container.removeChild(this.canvas);

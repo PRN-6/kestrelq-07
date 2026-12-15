@@ -166,6 +166,8 @@ const FINISH = /* glsl */ `
   uniform float uShade;
   uniform float uTick;
   uniform float uAspect;
+  uniform float uRush;
+  uniform vec2 uRushAt;
   uniform vec4 uShock[ ${MAX_LENSES} ];
   // Dense air in a pressure wave bends light, so the view ripples as it passes.
   vec2 bent( vec2 uv ) {
@@ -183,6 +185,17 @@ const FINISH = /* glsl */ `
   void main() {
     vec2 at = bent( vUv );
     vec3 c = texture2D( tScene, at ).rgb;
+    if ( uRush > .001 ) {
+      // Flung along a cable, the view streaks away from where it is heading,
+      // more toward the edges; the point ahead stays sharp.
+      vec2 away = at - uRushAt;
+      float edge = smoothstep( .08, .6, length( away * vec2( uAspect, 1. ) ) );
+      vec2 pull = away * ( uRush * edge * .022 );
+      // Each pixel starts its taps at its own offset, so the copies blend into a smear.
+      float jitter = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( .06711056, .00583715 ) ) ) );
+      for ( int i = 1; i <= 4; i ++ ) c += texture2D( tScene, at - pull * ( float( i ) - jitter ) ).rgb;
+      c *= .2;
+    }
     float luma = dot( c, vec3( .2126, .7152, .0722 ) );
     float ao = mix( texture2D( tShade, at ).r, 1., smoothstep( .7, 1.8, luma ) );
     c *= mix( vec3( 1. ), mix( vec3( .05, .07, .1 ), vec3( 1. ), ao ), uShade );
@@ -241,6 +254,9 @@ export class PostProcessing {
   private readonly gaze = new THREE.Vector3();
 
   private shocks: ShockFronts | null = null;
+  private rush = 0;
+  private readonly rushDirection = new THREE.Vector3(0, 0, -1);
+  private sampleCap = 4;
   private enabled = false;
   private bloomEnabled = false;
   private disposed = false;
@@ -309,6 +325,8 @@ export class PostProcessing {
       uShade: { value: 1 },
       uTick: { value: 0 },
       uAspect: { value: 1 },
+      uRush: { value: 0 },
+      uRushAt: { value: new THREE.Vector2(0.5, 0.5) },
       uShock: { value: Array.from({ length: MAX_LENSES }, () => new THREE.Vector4()) },
     });
     this.setSize(renderer.width, renderer.height, renderer.effectivePixelRatio);
@@ -322,6 +340,12 @@ export class PostProcessing {
     return this.bloomEnabled;
   }
 
+  /** Speed streaks for a machine flung along its cables: `amount` 0..1, heading `direction`. */
+  setRush(amount: number, direction: THREE.Vector3): void {
+    this.rush = amount;
+    this.rushDirection.copy(direction);
+  }
+
   /** Pressure waves that should ripple the picture. */
   setShockFronts(shocks: ShockFronts | null): void {
     this.shocks = shocks;
@@ -333,12 +357,19 @@ export class PostProcessing {
     this.occlusion.uniforms.uSamples!.value = preset.id === 'ultra' ? 14 : 8;
   }
 
+  /** At most this many samples per pixel for edge smoothing, from the next `setSize`.
+   * Multisampling is costly on laptop graphics, so a busy card gives some up
+   * before the picture loses resolution. */
+  limitSamples(cap: number): void {
+    this.sampleCap = cap;
+  }
+
   setSize(width: number, height: number, pixelRatio: number): void {
     if (this.disposed) return;
     const w = Math.max(1, Math.round(width * pixelRatio)),
       h = Math.max(1, Math.round(height * pixelRatio));
     // Dense screens hide stairsteps, so they need fewer samples per pixel.
-    const samples = w * h > 2.4e6 ? 2 : 4;
+    const samples = Math.min(this.sampleCap, w * h > 2.4e6 ? 2 : 4);
     if (this.scene.samples !== samples) {
       this.scene.samples = samples;
       this.scene.dispose();
@@ -377,6 +408,7 @@ export class PostProcessing {
     u.toneMappingExposure!.value = gl.toneMappingExposure;
     u.uTick!.value = ((u.uTick!.value as number) + 7.13) % 977;
     this.placeShocks(camera);
+    this.placeRush(camera);
     this.draw(gl, this.finish, null);
     gl.autoClear = autoClear;
   }
@@ -395,6 +427,20 @@ export class PostProcessing {
       stage.quad.dispose();
     }
     this.blank.dispose();
+  }
+
+  /** The point on screen the rush heads for; behind the camera, the streaks fade out. */
+  private placeRush(camera: THREE.PerspectiveCamera) {
+    const { uRush, uRushAt } = this.finish.uniforms;
+    const ahead = camera.getWorldDirection(this.gaze).dot(this.rushDirection);
+    const amount = this.rush * THREE.MathUtils.smoothstep(ahead, -0.2, 0.4);
+    uRush!.value = amount;
+    if (amount <= 0.001) return;
+    camera.getWorldPosition(this.sunPoint).addScaledVector(this.rushDirection, 60).project(camera);
+    pair(uRushAt).set(
+      THREE.MathUtils.clamp(this.sunPoint.x * 0.5 + 0.5, -0.2, 1.2),
+      THREE.MathUtils.clamp(this.sunPoint.y * 0.5 + 0.5, -0.2, 1.2),
+    );
   }
 
   private placeShocks(camera: THREE.PerspectiveCamera) {

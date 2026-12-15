@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { TITAN_MISSION_ENABLED } from '@/config/features';
 import { TIDE_CATALOG, TIDE_UNIT_IDS, type TideUnitId } from '@/game/entities/enemies/TideCatalog';
 import { PLAYER_MECH_CATALOG } from '@/game/entities/mech/PlayerMechCatalog';
 import { MECH_ABILITIES } from '@/game/systems/combat/MechAbilities';
@@ -318,17 +319,19 @@ export function KestrelBay() {
                 Defend <span className="k-wide">{room.active ? 'with squad' : 'the fortress'}</span>
               </span>
             </button>
-            <button
-              type="button"
-              className="k-launch"
-              title="Hunt the Titan and relay its grid to Bastion before the six-minute countdown ends"
-              onClick={() => engine?.startHunt()}
-            >
-              <span>
-                Main mission<span className="k-wide"> · Titan</span>
-              </span>
-              <Icon name="launch" />
-            </button>
+            {TITAN_MISSION_ENABLED && (
+              <button
+                type="button"
+                className="k-launch"
+                title="Hunt the Titan and relay its grid to Bastion before the six-minute countdown ends"
+                onClick={() => engine?.startHunt()}
+              >
+                <span>
+                  Main mission<span className="k-wide"> · Titan</span>
+                </span>
+                <Icon name="launch" />
+              </button>
+            )}
           </>
         )}
       </header>

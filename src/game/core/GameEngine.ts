@@ -57,6 +57,7 @@ import { spreadFor } from '@/game/systems/combat/Minigun';
 import { EngagementSystem } from '@/game/systems/combat/EngagementSystem';
 import { INITIAL_DEFENSE } from '@/game/systems/combat/EnemyAttacks';
 import { FieldBattery } from '@/game/siege/FieldBattery';
+import { FieldSquads } from '@/game/siege/FieldSquads';
 import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
 import { SiegeBattle, type Squad } from '@/game/siege/SiegeBattle';
 import { SIEGE_RESERVES } from '@/game/siege/SiegePlan';
@@ -105,6 +106,9 @@ export interface EngineSettingsPayload extends WorldSettings {
   readonly muted: boolean;
 }
 
+/** Frames still drawn after the world stops, so its final state reaches the canvas. */
+const FROZEN_REDRAWS = 2;
+
 export class GameEngine {
   readonly events = new EventBus<EngineEventMap>();
   private readonly logger = createLogger('GameEngine');
@@ -151,6 +155,8 @@ export class GameEngine {
   private enemyRegistry: EnemyRegistry | null = null;
   private readonly enemyUnits: EnemyUnit[] = [];
   private gameLoop: GameLoop | null = null;
+  /** While paused, how many more frames to draw before keeping the last one. */
+  private frozenRedraws = FROZEN_REDRAWS;
 
   private mode: BattleMode = 'patrol';
   private hunt: HuntMission | null = null;
@@ -164,6 +170,8 @@ export class GameEngine {
   private siege: SiegeBattle | null = null;
   private readonly tracker = new SquadTracker();
   private readonly fieldBattery = new FieldBattery();
+  /** The free-roam garrison, grouped into squads that fight together. */
+  private fieldSquads: FieldSquads | null = null;
   private siegeSendAccum = 0;
 
   private room: Room | null = null;
@@ -753,6 +761,7 @@ export class GameEngine {
     });
     this.tracker.reset();
     this.fieldBattery.reset();
+    this.fieldSquads?.reset();
     this.huntScene?.dispose();
     this.huntScene = null;
     this.hunt = null;
@@ -803,6 +812,7 @@ export class GameEngine {
     }
     this.cameraController.setMode(mode, this.inputManager ?? undefined);
     this.inputManager?.setAutoPointerLockOnClick(mode !== 'debug-orbit');
+    this.frozenRedraws = FROZEN_REDRAWS;
     this.events.emit('camera:modeChanged', { mode });
   }
 
@@ -823,8 +833,10 @@ export class GameEngine {
 
   applySettings(next: EngineSettingsPayload): void {
     this.settings = { ...next };
+    this.frozenRedraws = FROZEN_REDRAWS;
     this.weather.setModes(next, this.phase !== 'playing');
     this.terrain?.grass.setQuality(next.qualityPreset);
+    this.terrain?.surface.setQuality(next.qualityPreset);
     this.terrain?.rain.setQuality(next.qualityPreset);
     this.terrain?.rain.update();
 
@@ -872,6 +884,8 @@ export class GameEngine {
     this.renderer.setSize(safeW, safeH);
     this.cameraController.setAspect(safeW, safeH);
     this.postProcessing.setSize(safeW, safeH, this.renderer.effectivePixelRatio);
+    // Resizing clears the canvas, so a paused world must be drawn again.
+    this.frozenRedraws = FROZEN_REDRAWS;
   }
 
   dispose(): void {
@@ -909,6 +923,7 @@ export class GameEngine {
     this.huntScene = null;
     this.siege?.dispose();
     this.siege = null;
+    this.fieldSquads = null;
     this.engagement?.dispose();
     this.engagement = null;
     this.artillerySystem?.dispose();
@@ -1125,7 +1140,12 @@ export class GameEngine {
     if (this.inspection && hangar) {
       for (const finish of this.hangarFinishes) finish.uniforms.uTime.value += time.rawDeltaSeconds;
       this.inspection.render(time.rawDeltaSeconds);
+    } else if (this.gameLoop?.isPaused && this.frozenRedraws <= 0) {
+      // Paused, nothing in the world moves. The canvas keeps its last picture,
+      // so the menus on top stay smooth and the GPU rests until something changes.
     } else {
+      if (this.gameLoop?.isPaused) this.frozenRedraws--;
+      else this.frozenRedraws = FROZEN_REDRAWS;
       const camera = this.cameraController.camera;
       const thermal = !this.inCutscene && this.cameraController.thermalActive;
       const fog = this.lighting?.fog;
@@ -1149,17 +1169,24 @@ export class GameEngine {
       const hull = this.playerMech?.object3D;
       const showHull = hull?.visible ?? true;
       if (hull && this.cameraController.scopeZoom && !this.inCutscene) hull.visible = false;
+      const view = this.cameraController;
+      if (view) this.postProcessing.setRush(view.rushAmount, view.rushDirection);
+      const gpuTimer = this.renderer?.gpuTimer;
+      gpuTimer?.begin();
       try {
         this.postProcessing.render(this.scene, camera, thermal);
       } finally {
+        gpuTimer?.end();
         if (fog) fog.density = density;
         if (hull) hull.visible = showHull;
       }
+      const gpuMs = gpuTimer?.collect() ?? null;
       if (this.renderer && !this.gameLoop?.isPaused)
         this.qualityManager?.trackFrame(
           time.rawDeltaSeconds * 1000,
           this.renderer,
           this.postProcessing,
+          gpuMs,
         );
     }
     this.publishTelemetryIfDue(time);
@@ -1334,6 +1361,7 @@ export class GameEngine {
       return;
     }
     this.phase = next;
+    this.frozenRedraws = FROZEN_REDRAWS;
     this.inspection?.setActive(next === 'menu');
     this.events.emit('phase:changed', { previous, current: next });
   }
@@ -1355,6 +1383,7 @@ export class GameEngine {
     this.logger.info('WebGL context restored.');
     this.telemetry?.invalidateHardwareInfo();
     if (this.lighting) this.lighting.sunLight.shadow.needsUpdate = true;
+    this.frozenRedraws = FROZEN_REDRAWS;
     if (this.phase === 'playing') {
       this.gameLoop?.setPaused(false);
     }
@@ -1387,6 +1416,12 @@ export class GameEngine {
       this.engagement?.register(entity);
       if (this.enemyUnits.length > TIDE_DEPLOYMENTS.length) entity.withdraw();
     }
+    this.fieldSquads = new FieldSquads(
+      this.enemyUnits
+        .slice(0, TIDE_DEPLOYMENTS.length)
+        .map((unit, i) => ({ unit, post: TIDE_DEPLOYMENTS[i]!.cfg.spawn })),
+      this.physicsWorld,
+    );
   }
 
   private createSiege(): SiegeBattle | null {
@@ -1476,10 +1511,12 @@ export class GameEngine {
       !!squad.self &&
       onServicePad(squad.self.position) &&
       !!this.engagement?.incoming.repair(14 * dt);
-    if (this.mode !== 'siege' && (!this.inCoopBattle || this.room?.isHost))
+    if (this.mode !== 'siege' && (!this.inCoopBattle || this.room?.isHost)) {
       this.fieldBattery.step(dt, this.enemyUnits, squad.pilots, (gun, at) =>
         siege.bombard(gun, at),
       );
+      this.fieldSquads?.step(dt, squad.pilots);
+    }
     siege.fixedUpdate(dt, squad);
   }
 
@@ -1929,6 +1966,7 @@ export class GameEngine {
             ? unit.rig.nextRocketOrigin(new THREE.Vector3())
             : unit?.getMuzzlePosition(new THREE.Vector3()),
         );
+        unit?.recoil({ x: msg.d[0], y: msg.d[1], z: msg.d[2] });
         break;
       }
       case 'hurt': {

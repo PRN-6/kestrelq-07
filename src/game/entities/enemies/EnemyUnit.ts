@@ -117,9 +117,18 @@ export class EnemyUnit implements EnemyUnitEntity {
   private collapse: TideCollapse | null = null;
   private readonly detail: TideDetail;
   private distant = false;
+  /** Not drawn last frame: outside the view, lost in the haze or behind cover. */
+  private unseen = false;
+  /** Hills or buildings block every sight line from the camera. */
+  private occluded = false;
+  private sightFrames: number;
+  private readonly sightTarget = new THREE.Vector3();
+  private readonly sightDir = new THREE.Vector3();
   private wreckAge = 0;
   /** Recoil of the whole chassis after a hit, in degrees of pitch and roll. */
   private readonly flinch = { pitch: 0, roll: 0, pitchSpeed: 0, rollSpeed: 0 };
+  /** 1 as the gun goes off, falling to 0: the squat of the recoil. */
+  private firePunch = 0;
   private readonly random: () => number;
   private readonly dodgeRandom: () => number;
   private disposed = false;
@@ -165,6 +174,8 @@ export class EnemyUnit implements EnemyUnitEntity {
       // Keep the last digits of long deployment IDs so patrols roll independently.
       [...config.instanceId].reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), 7),
     );
+    // Spread the sight checks of a squadron over several frames.
+    this.sightFrames = [...config.instanceId].reduce((n, c) => n + c.charCodeAt(0), 0) % 8;
     scene.add(this.object3D);
 
     const startGroundHit = physicsWorld.castRay(
@@ -378,6 +389,21 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.remoteTargetElevation = state.elevation;
     this.remoteAgeSec = 0;
     return false;
+  }
+
+  /** The gun's kick, fired along `direction`: it rocks the hull back on its legs and
+   * squats it, harder for a bigger gun. Only the picture moves. */
+  recoil(direction: Vector3Snapshot): void {
+    const length = Math.hypot(direction.x, direction.z);
+    if (length < 1e-3 || this.collapse) return;
+    const kick = 18 + 64 * this.awareness.weight;
+    const px = -direction.x / length;
+    const pz = -direction.z / length;
+    const right = px * Math.cos(this.yawRad) - pz * Math.sin(this.yawRad);
+    const back = px * Math.sin(this.yawRad) + pz * Math.cos(this.yawRad);
+    this.flinch.pitchSpeed += back * kick;
+    this.flinch.rollSpeed -= right * kick;
+    this.firePunch = 1;
   }
 
   private applyHitFlinch(amount: number, push: THREE.Vector3): void {
@@ -688,6 +714,7 @@ export class EnemyUnit implements EnemyUnitEntity {
           ? this.rig.nextRocketOrigin(this.muzzlePoint)
           : this.getMuzzlePosition(this.muzzlePoint),
       );
+      this.recoil(contact.direction);
     }
     this.turretYawDeg = radToDeg(contact.yaw);
     this.turretPitchDeg =
@@ -801,8 +828,48 @@ export class EnemyUnit implements EnemyUnitEntity {
     this.finish.uniforms.uThermal.value = thermal && this.active;
     const point = this.object3D.position;
     const reach = 6 + this.spec.hullRadius * 3;
-    this.object3D.visible = view.visible(point, reach);
-    this.detail.setShadows(view.near(point, reach));
+    const near = view.near(point, reach);
+    let visible = view.visible(point, reach);
+    // Past the shadow range, a machine behind a hill or a building is not drawn.
+    if (visible && !near) visible = !this.hiddenFrom(view.observer);
+    // Feet were left behind while it was out of sight; plant them afresh.
+    if (this.unseen && visible && !this.distant && !this.collapse)
+      this.locomotion.reset(this.rig, point, this.object3D.rotation.y);
+    this.unseen = !visible;
+    this.object3D.visible = visible;
+    this.detail.setShadows(near);
+  }
+
+  /** Sight lines from the camera to the turret top and both flanks, a few
+   * times a second. Hidden machines are checked more often, so one stepping
+   * out of cover shows up at once. Only terrain and solid scenery block them. */
+  private hiddenFrom(eye: Readonly<THREE.Vector3>): boolean {
+    if (--this.sightFrames > 0) return this.occluded;
+    this.sightFrames = this.occluded ? 3 : 8;
+    const { x, y, z } = this.object3D.position;
+    const { chassisRideHeight, hullHalfHeight, hullRadius, turretHull } = this.spec;
+    const hull = y + chassisRideHeight;
+    const top = hull + Math.max(hullHalfHeight, turretHull[0] + turretHull[1]);
+    // Flanks lie across the line of sight.
+    const dx = x - eye.x;
+    const dz = z - eye.z;
+    const across = hullRadius / Math.max(1e-3, Math.hypot(dx, dz));
+    const samples: readonly (readonly [number, number, number])[] = [
+      [x, top, z],
+      [x + dz * across, hull, z - dx * across],
+      [x - dz * across, hull, z + dx * across],
+    ];
+    this.occluded = samples.every(([sx, sy, sz]) => {
+      const length = this.sightDir.set(sx - eye.x, sy - eye.y, sz - eye.z).length();
+      if (length < 1) return false;
+      this.sightDir.divideScalar(length);
+      this.sightTarget.copy(eye);
+      return !!this.physicsWorld.castRay(this.sightTarget, this.sightDir, length - 0.5, {
+        solid: false,
+        filterGroups: COLLISION_GROUPS.CAMERA_RAY_FILTER,
+      });
+    });
+    return this.occluded;
   }
 
   /** Spends fewer triangles on machines that are far from the camera. */
@@ -839,7 +906,9 @@ export class EnemyUnit implements EnemyUnitEntity {
     const yaw =
       this.prevYawRad + wrapAngleRadians(this.yawRad - this.prevYawRad) * interpolationAlpha;
     this.object3D.rotation.y = yaw;
-    if (this.distant) {
+    // Legs only move for someone to see. Unseen machines are beyond the shadow
+    // range and the reach of their footsteps, so nothing else depends on them.
+    if (this.distant || this.unseen) {
       this.rig.setTurret(this.turretYawDeg, this.turretPitchDeg);
       return;
     }
@@ -855,6 +924,17 @@ export class EnemyUnit implements EnemyUnitEntity {
     f.rollSpeed -= (f.roll * 150 + f.rollSpeed * 11) * step;
     f.pitch += f.pitchSpeed * step;
     f.roll += f.rollSpeed * step;
+    // Charging a shot, the machine braces low on its legs; firing, it squats
+    // and springs back up. Bigger guns brace deeper.
+    const gun = this.awareness.weight;
+    const charge = this.remoteControlled
+      ? clamp((this.remoteAlert - 0.4) / 0.6, 0, 1)
+      : this.awareness.state === 'charging'
+        ? this.awareness.charge
+        : 0;
+    this.firePunch = Math.max(0, this.firePunch - dt * 4.5);
+    const squat =
+      charge * (0.05 + 0.13 * gun) + this.firePunch * this.firePunch * (0.06 + 0.16 * gun);
 
     this.locomotion.update(this.rig, {
       dt,
@@ -865,7 +945,7 @@ export class EnemyUnit implements EnemyUnitEntity {
       yawRateRadPerSec: this.yawRate,
       terrainPitchDeg: this.terrainPitchDeg + f.pitch,
       terrainRollDeg: this.terrainRollDeg + f.roll,
-      chassisOffsetY: chassisCompression,
+      chassisOffsetY: chassisCompression - squat,
     });
 
     // The sensor shifts from amber to red as an attack charges.

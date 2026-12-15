@@ -3,6 +3,7 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { StaticColliders } from '@/game/physics/StaticColliders';
 import { patrolClearance } from '@/game/entities/enemies/TideDeployment';
 import {
   BRIDGE_Z,
@@ -661,31 +662,30 @@ export class RoadsideEcosystem {
 
     this.layout = generateFullMapRoadsideLayout(heightAt, isClearOfScenery);
 
-    // Static Rapier colliders for stumps, fallen logs, and large boulders
+    // Static Rapier colliders for stumps, fallen logs, and large boulders,
+    // batched into one compound per ground cell (see StaticColliders).
     this.body = physicsWorld.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    const statics = new StaticColliders();
+    const solid = COLLISION_GROUPS.ENVIRONMENT;
     for (const item of this.layout.placements) {
       if (item.solidRadius <= 0) continue;
       if (item.kind === 'dead_tree_trunk') {
         const q = new THREE.Quaternion().setFromAxisAngle(UP, item.yaw);
-        const collider = RAPIER.ColliderDesc.cuboid(
+        const box = new RAPIER.Cuboid(
           item.solidRadius * 0.55,
           item.solidRadius * 0.52,
           item.size * 0.44,
-        )
-          .setTranslation(item.x, item.minFootprintY + item.solidRadius * 0.35, item.z)
-          .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
-          .setFriction(0.75)
-          .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
-        physicsWorld.world.createCollider(collider, this.body);
+        );
+        const y = item.minFootprintY + item.solidRadius * 0.35;
+        statics.add(box, item.x, y, item.z, q, 0.75, solid);
       } else {
         const height = item.kind === 'tree_stump_01' ? item.size * 0.38 : item.size * 0.46;
-        const collider = RAPIER.ColliderDesc.cylinder(height * 0.5, item.solidRadius)
-          .setTranslation(item.x, item.minFootprintY + height * 0.42, item.z)
-          .setFriction(0.75)
-          .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
-        physicsWorld.world.createCollider(collider, this.body);
+        const drum = new RAPIER.Cylinder(height * 0.5, item.solidRadius);
+        const y = item.minFootprintY + height * 0.42;
+        statics.add(drum, item.x, y, item.z, undefined, 0.75, solid);
       }
     }
+    statics.build(physicsWorld.world, this.body);
 
     // Create map-wide shallow footfall pools (mirror pass stays disabled until observer nears)
     for (const p of this.layout.pools) {

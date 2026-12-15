@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TITAN_MISSION_ENABLED } from '@/config/features';
 import { GameEngine } from '@/game/core/GameEngine';
 import { useGameStore } from '@/stores/useGameStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
@@ -217,10 +218,16 @@ describe('UI navigation, exit controls & co-op HUD', () => {
       defendBtn.click();
       expect(siegeSpy).toHaveBeenCalledOnce();
       const huntSpy = vi.spyOn(engine, 'startHunt').mockImplementation(() => {});
-      const mission = header.querySelector<HTMLButtonElement>('button.k-launch')!;
-      expect(mission.textContent).toContain('Main mission');
-      mission.click();
-      expect(huntSpy).toHaveBeenCalledOnce();
+      const mission = header.querySelector<HTMLButtonElement>('button.k-launch');
+      if (TITAN_MISSION_ENABLED) {
+        expect(mission!.textContent).toContain('Main mission');
+        mission!.click();
+        expect(huntSpy).toHaveBeenCalledOnce();
+      } else {
+        // The Titan mission is hidden, not removed.
+        expect(mission).toBeNull();
+        expect(header.textContent).not.toContain('Titan');
+      }
     } finally {
       act(() => root.unmount());
       useGameStore.getState().setMechId('q07');

@@ -77,6 +77,11 @@ export class WorldView {
     }
   }
 
+  /** The camera position of the last update. */
+  get observer(): Readonly<THREE.Vector3> {
+    return this.eye;
+  }
+
   near(point: THREE.Vector3, radius: number) {
     return this.focus.distanceToSquared(point) < (SHADOW_RANGE + radius) ** 2;
   }

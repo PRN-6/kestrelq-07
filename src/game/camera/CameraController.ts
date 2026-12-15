@@ -31,6 +31,14 @@ export class CameraController {
   private thermal = true;
   private zoomScale = 1;
   private kickRadians = 0;
+  /** Roll of the horizon into a swing, in radians, and where it is easing to. */
+  private bank = 0;
+  private bankTarget = 0;
+  /** 0..1: how hard the machine rushes through the air on its cables. */
+  private rush = 0;
+  private rushTarget = 0;
+  /** The way the rush is heading, in world space. */
+  readonly rushDirection = new THREE.Vector3(0, 0, -1);
 
   private shakeIntensity = 0;
   private shakeTime = 0;
@@ -79,7 +87,32 @@ export class CameraController {
     this.zoomIndex = 0;
     this.zoomScale = 1;
     this.kickRadians = this.currentFovOffset = this.targetFovOffset = 0;
+    this.bank = this.bankTarget = this.rush = this.rushTarget = 0;
     this.shakeIntensity = 0;
+  }
+
+  /** How hard the view rushes along now, 0..1, eased. */
+  get rushAmount(): number {
+    return this.mode === 'debug-orbit' ? 0 : this.rush;
+  }
+
+  /** Leans the horizon into a swing, in radians. The view eases in and out of it. */
+  setBank(radians: number): void {
+    this.bankTarget = clamp(radians, -0.22, 0.22);
+  }
+
+  /**
+   * Flying on the cables at `amount` (0..1) of full rush, heading along
+   * `direction`: the follow camera falls back and the edges of the view streak.
+   */
+  setRush(amount: number, direction?: THREE.Vector3): void {
+    this.rushTarget = clamp(amount, 0, 1);
+    if (direction && direction.lengthSq() > 1e-4) this.rushDirection.copy(direction).normalize();
+  }
+
+  /** A quick zoom that springs back: negative closes in, positive opens out. */
+  punchFov(degrees: number): void {
+    this.currentFovOffset = clamp(this.currentFovOffset + degrees, -24, 26);
   }
 
   get scopeZoom(): number {
@@ -177,6 +210,11 @@ export class CameraController {
       invertY,
     };
 
+    // Rushes build quickly and fade gently, so a swing reads as one motion.
+    this.rush = damp(this.rush, this.rushTarget, this.rushTarget > this.rush ? 5 : 2.4, dt);
+    this.bank = damp(this.bank, this.bankTarget, 3.6, dt);
+    this.thirdPersonMode.setPullBack(this.rush * 1.9);
+
     if (this.mode === 'third-person') {
       this.thirdPersonMode.update(this.camera, ctx);
     } else if (this.mode === 'cockpit') {
@@ -208,6 +246,9 @@ export class CameraController {
     // Apply the kick to the sight line itself. The pilot's mouse angle remains intact.
     if (this.kickRadians > 0 && this.mode !== 'debug-orbit') this.camera.rotateX(this.kickRadians);
     this.kickRadians = damp(this.kickRadians, 0, 6.8, dt);
+    // Banking turns the picture about the sight line, so the reticle still points true.
+    if (Math.abs(this.bank) > 1e-4 && this.mode !== 'debug-orbit' && !this.scoped)
+      this.camera.rotateZ(this.bank * (this.mode === 'cockpit' ? 0.55 : 1));
 
     // Apply procedural camera shake hook.
     if (this.shakeIntensity > 0.001) {

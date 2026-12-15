@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
+import { StaticColliders } from '@/game/physics/StaticColliders';
 import { fieldMap, heightAt, randomStream } from '../terrain/Valley';
 import { disposeObject3D } from '@/utils/dispose';
 import { GROUND_COVER_LAYER } from '@/game/rendering/detailLevels';
@@ -255,6 +256,8 @@ export class Scenery {
   readonly random = randomStream(381623);
   readonly field = fieldMap();
   readonly body: RAPIER.RigidBody;
+  // Fixed boxes and drums become compound colliders in `finish`.
+  private readonly statics = new StaticColliders();
   private readonly batches: Record<BatchKind, Batch>;
   private readonly physics: PhysicsWorld;
   // Keep clearance queries local when placing trees and roadside props.
@@ -411,10 +414,9 @@ export class Scenery {
   }
 
   solidDrum(x: number, y: number, z: number, radius: number, height: number) {
-    const cylinder = RAPIER.ColliderDesc.cylinder(height / 2, radius)
-      .setTranslation(x, y, z)
-      .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
-    this.physics.world.createCollider(cylinder, this.body);
+    // Rapier's default friction, as these drums had before they were batched.
+    const cylinder = new RAPIER.Cylinder(height / 2, radius);
+    this.statics.add(cylinder, x, y, z, undefined, 0.5, COLLISION_GROUPS.ENVIRONMENT);
     this.cover?.add(x, y + height / 2, z, radius * 2, radius * 2, 0);
     this.reserve(x, z, radius, radius);
   }
@@ -431,12 +433,8 @@ export class Scenery {
     roll = 0,
   ) {
     const q = quaternion.setFromEuler(euler.set(tilt, yaw, roll, 'YXZ'));
-    const collider = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2)
-      .setTranslation(x, y, z)
-      .setRotation(q)
-      .setFriction(0.7)
-      .setCollisionGroups(COLLISION_GROUPS.ENVIRONMENT);
-    this.physics.world.createCollider(collider, this.body);
+    const box = new RAPIER.Cuboid(w / 2, h / 2, d / 2);
+    this.statics.add(box, x, y, z, q, 0.7, COLLISION_GROUPS.ENVIRONMENT);
     if (Math.abs(roll) < 0.2 && Math.abs(tilt) < 0.2) this.cover?.add(x, y + h / 2, z, w, d, yaw);
     if (y - h / 2 < heightAt(x, z) + 0.65) {
       const c = Math.abs(Math.cos(yaw)),
@@ -530,6 +528,7 @@ export class Scenery {
   }
 
   finish(view?: WorldView) {
+    this.statics.build(this.physics.world, this.body);
     // Tree stands and their LOD children stay put. Leave the lights,
     // animated rotors and camera-following grass under their own control.
     for (const root of this.group.children) {

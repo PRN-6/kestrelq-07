@@ -28,6 +28,8 @@ export class ThirdPersonCameraMode {
   private distance: number = ENGINE_CONFIG.camera.defaultDistance;
   private currentCollisionDistance: number = ENGINE_CONFIG.camera.defaultDistance;
   private adsBlend = 0;
+  /** Extra boom length while the machine rushes along its cables. */
+  private pullBack = 0;
 
   private readonly smoothedTargetPos = new THREE.Vector3(0, 2.55, 0);
   private readonly desiredCameraPos = new THREE.Vector3();
@@ -55,6 +57,11 @@ export class ThirdPersonCameraMode {
     this.currentCollisionDistance = this.distance;
     this.adsBlend = 0;
     this.initializedTarget = false;
+  }
+
+  /** Lengthens the boom by this many metres, for speed. Aiming cancels it. */
+  setPullBack(metres: number): void {
+    this.pullBack = Math.max(0, metres);
   }
 
   /** Takes over from another view, looking the same way and keeping the zoom. */
@@ -95,6 +102,7 @@ export class ThirdPersonCameraMode {
 
     const desiredOrbitDist =
       this.distance +
+      this.pullBack * (1 - this.adsBlend) +
       (Math.min(this.distance, ENGINE_CONFIG.camera.adsDistance) - this.distance) * this.adsBlend;
 
     const rawTargetPos = ctx.target.getWorldPosition(this.lookAtPoint);

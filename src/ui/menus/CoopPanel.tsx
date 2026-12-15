@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { TITAN_MISSION_ENABLED } from '@/config/features';
 import {
   inviteUrlFor,
   isValidRoomCode,
@@ -382,16 +383,18 @@ export function CoopPanel({
                     >
                       Defend Fortress
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        engine?.deployRoom('hunt');
-                      }}
-                      className="cursor-pointer bg-[#efb353] px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#16181a] uppercase hover:bg-[#ffcb74]"
-                    >
-                      Main mission · Titan
-                    </button>
+                    {TITAN_MISSION_ENABLED && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          engine?.deployRoom('hunt');
+                        }}
+                        className="cursor-pointer bg-[#efb353] px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#16181a] uppercase hover:bg-[#ffcb74]"
+                      >
+                        Main mission · Titan
+                      </button>
+                    )}
                   </>
                 ) : (
                   <span className="border border-[#353d37] bg-[#0d0f0e] px-3.5 py-2 font-mono text-[11px] text-[#98a4aa] uppercase">

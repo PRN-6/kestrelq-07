@@ -54,6 +54,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   private readonly interpolatedPos = new THREE.Vector3();
   private readonly aimPoint = new THREE.Vector3();
   private readonly aimDir = new THREE.Vector3();
+  private readonly rushDirection = new THREE.Vector3();
   private readonly aimRayOrigin = new THREE.Vector3();
   private readonly aimDeltaToMech = new THREE.Vector3();
   private readonly aimRayStart = new THREE.Vector3();
@@ -299,6 +300,8 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       this.minigun.reset();
       this.burstRemaining = 0;
       this.burstTimer = 0;
+      this.cameraController.setRush(0);
+      this.cameraController.setBank(0);
       this.movementAudio?.stopContinuous();
     }
   }
@@ -510,11 +513,20 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     this.stepMinigun(fixedDt, armed && gunning);
 
     const walkFovBoost = clamp(result.planarSpeed / this.spec.movement.walkSpeedMps, 0, 1) * 1.8;
-    // Reeled across a gap, the view stretches with the speed.
-    const reelFov =
-      result.cable?.mode === 'reel'
-        ? clamp(Math.hypot(result.planarSpeed, result.verticalSpeedMps) / 34, 0, 1) * 9
-        : 0;
+    // Reeled across a gap or swinging on a locked drum, the view stretches
+    // with the speed, falls back, streaks at the edges and banks into the arc.
+    const mode = result.cable?.mode;
+    const flung = !this.downed && (mode === 'reel' || mode === 'hang');
+    const airSpeed = Math.hypot(result.planarSpeed, result.verticalSpeedMps);
+    const reelFov = flung ? clamp(airSpeed / 34, 0, 1) * (mode === 'reel' ? 10 : 7) : 0;
+    this.rushDirection.set(result.velocityX, result.verticalSpeedMps, result.velocityZ);
+    this.cameraController.setRush(
+      flung ? THREE.MathUtils.smoothstep(airSpeed, 8, 30) : 0,
+      this.rushDirection,
+    );
+    const yaw = this.cameraController.yawRadians;
+    const across = result.velocityX * Math.cos(yaw) - result.velocityZ * Math.sin(yaw);
+    this.cameraController.setBank(flung ? -clamp(across / 24, -1, 1) * 0.13 : 0);
     const moveFov = Math.max(
       reelFov,
       result.boosting ? 7.2 : !result.grounded ? 3.2 : walkFovBoost,
@@ -530,16 +542,21 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       if (!cable.latchedThisStep) continue;
       this.artillerySystem?.effects.bulletHit(cable.anchor, cable.normal, cable.surface);
       this.cameraController.addShake(0.02);
+      // The bite: the view snaps in on it for a beat.
+      this.cameraController.punchFov(-3.5);
       this.movementAudio?.playGrapple('latch');
     }
     const reeling = result.cable?.mode === 'reel' || result.cable?.mode === 'tow';
     if (reeling && !this.wasReeling) {
       this.cameraController.addShake(0.06);
+      // The winch takes the weight and the machine is flung: the view lunges wide.
+      this.cameraController.punchFov(5);
       this.movementAudio?.playGrapple('reel');
     }
     this.wasReeling = reeling;
     if (result.cable?.arrived) {
       this.cameraController.addShake(result.cable.mantled ? 0.05 : 0.1);
+      this.cameraController.punchFov(result.cable.mantled ? -2 : -4);
       this.movementAudio?.playGrapple('arrive');
     }
   }

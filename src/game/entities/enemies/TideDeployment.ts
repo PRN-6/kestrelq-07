@@ -39,8 +39,7 @@ const frontierPatrols = DISTRICTS.flatMap(({ kind, name, x, z, guards }) =>
   }),
 );
 
-/** Where each machine starts, the area it defends, its threat level, and its patrol loop. */
-export const TIDE_DEPLOYMENTS: readonly TideDeployment[] = [
+const POSTS: readonly TideDeployment[] = [
   // Central Crossing — starter town perimeter (Standard threat)
   {
     unit: 'wisp',
@@ -407,6 +406,32 @@ export const TIDE_DEPLOYMENTS: readonly TideDeployment[] = [
   },
   ...frontierPatrols,
 ];
+
+/** Lone sentries on the ring road and in the upland mills each get a wingman, so every post is a squad. */
+const WINGMEN: readonly (readonly [leader: string, unit: TideUnitId])[] = [
+  ['ring-north-colossus-20', 'maul'],
+  ['ring-south-halberd-21', 'stiletto'],
+  ['ring-west-wisp-23', 'maul'],
+  ['mill-nw-colossus-24', 'stiletto'],
+  ['mill-ne-halberd-25', 'wisp'],
+];
+
+/** The wingman starts a little way along its leader's beat and walks the rest of it. */
+function wingman([leader, unit]: (typeof WINGMEN)[number]): TideDeployment {
+  const post = POSTS.find((d) => d.cfg.instanceId === leader)!;
+  const [a, b] = post.cfg.patrolPoints!;
+  const start = { x: a!.x + (b!.x - a!.x) * 0.3, y: 0, z: a!.z + (b!.z - a!.z) * 0.3 };
+  return {
+    unit,
+    area: post.area,
+    threat: post.threat,
+    cfg: { instanceId: `${leader}-wing`, spawn: start, patrolPoints: [start, b!] },
+  };
+}
+
+/** Where each machine starts, the area it defends, its threat level, and its patrol loop.
+ * New machines go at the end: players in a room refer to them by index. */
+export const TIDE_DEPLOYMENTS: readonly TideDeployment[] = [...POSTS, ...WINGMEN.map(wingman)];
 
 const LEGS = TIDE_DEPLOYMENTS.flatMap(({ cfg }) => {
   const stops = cfg.patrolPoints?.length ? cfg.patrolPoints : [cfg.spawn];

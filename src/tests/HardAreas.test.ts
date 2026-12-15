@@ -56,8 +56,8 @@ describe('Hard-level area deployments & threat scaling', () => {
     expect(resolveCombatSector({ x: 420, y: 0, z: 398 }, mockUnits)).toEqual({
       area: 'Upland Mills',
       threat: 'hard',
-      remaining: 5,
-      total: 5,
+      remaining: 7,
+      total: 7,
     });
     expect(resolveCombatSector({ x: 320, y: 0, z: -320 }, mockUnits)).toBeNull();
     for (const { name, x, z } of DISTRICTS) {

@@ -3,6 +3,7 @@ import { CORNER_REACH, HALF, RING_ROADS, SIZE } from './Valley';
 import { CITY, CITY_HALF } from '../Frontier';
 import { Footprints, TRACK_GLSL } from './Footprints';
 import type { Weather } from '@/game/rendering/Weather';
+import type { QualityPresetName } from '@/types/engine';
 import { RIPPLES_GLSL } from './Ripples';
 import { cell, cells, type GridRegion, type TerrainRelief } from './TerrainRelief';
 
@@ -11,6 +12,26 @@ const tileCells = 64;
 const tileCount = cells / tileCells;
 const patchCells = 12;
 const width = cell * patchCells;
+// Whole subdivisions of each 1.5 m cell, so the mesh keeps the Rapier diagonal.
+// Ultra keeps the original 4 cm spacing; high draws 2.25x fewer vertices.
+const MUD_SEGMENTS: Record<QualityPresetName, number> = {
+  low: patchCells * 12,
+  medium: patchCells * 18,
+  high: patchCells * 24,
+  ultra: patchCells * 36,
+};
+
+// Opaque meshes are drawn by render order, then front to back. The ground has
+// the costliest pixel shader and is mostly covered by grass, buildings and
+// machines, so it is drawn after them: the depth test then skips its hidden
+// pixels (about a third of the GPU frame). The sky dome (100) still follows it.
+const GROUND_ORDER = 1;
+
+function mudPatch(segments: number) {
+  const patch = new THREE.PlaneGeometry(width, width, segments, segments);
+  patch.rotateX(-Math.PI / 2);
+  return patch;
+}
 
 // Match the Rapier triangle diagonal for both the close-up mesh and grass roots.
 export const HEIGHT_GLSL = /*glsl*/ `
@@ -436,17 +457,27 @@ export class GroundSurface {
         this.tiles.push(geometry);
         const tile = new THREE.Mesh(geometry, material);
         tile.receiveShadow = true;
+        tile.renderOrder = GROUND_ORDER;
         this.base.add(tile);
       }
     }
     template.dispose();
-    const near = new THREE.PlaneGeometry(width, width, 432, 432);
-    near.rotateX(-Math.PI / 2);
-    this.detail = new THREE.Mesh(near, this.material(true));
+    this.detail = new THREE.Mesh(mudPatch(MUD_SEGMENTS.high), this.material(true));
     this.detail.frustumCulled = false;
     this.detail.name = 'Deformable mud';
     this.detail.receiveShadow = true;
+    this.detail.renderOrder = GROUND_ORDER;
     this.follow(0, 0);
+  }
+
+  /** The mud patch is the densest mesh in the game and is drawn every frame.
+   * Lower presets give it fewer vertices; tread detail stays in the shading. */
+  setQuality(quality: QualityPresetName) {
+    const segments = MUD_SEGMENTS[quality];
+    const current = this.detail.geometry as THREE.PlaneGeometry;
+    if (current.parameters?.widthSegments === segments) return;
+    this.detail.geometry = mudPatch(segments);
+    current.dispose();
   }
 
   /** Publish changed vertices on both sides of any shared tile edge. */
