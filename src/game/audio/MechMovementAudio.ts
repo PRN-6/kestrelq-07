@@ -101,13 +101,14 @@ export class MechMovementAudio {
     if (this.disposed || this.elapsedSec < this.landingSuppressUntilSec) {
       return;
     }
-    if (this.elapsedSec - this.lastLiftTimeSec < 0.075) {
+    // Each servo whirr lasts about 0.2 s. Let it fade before the next pair sounds.
+    if (this.elapsedSec - this.lastLiftTimeSec < 0.2) {
       return;
     }
     this.lastLiftTimeSec = this.elapsedSec;
     const isRun = event.mode === 'run';
     const legJitter = event.leg === 'FL' || event.leg === 'RR' ? 0.95 : 1.05;
-    this.trigger('servo', isRun ? 0.9 : 0.7, (isRun ? 1.18 : 1) * legJitter);
+    this.trigger('servo', isRun ? 0.24 : 0.16, (isRun ? 1.18 : 1) * legJitter);
     this.stats.liftsPlayed += 1;
   }
 
@@ -124,12 +125,12 @@ export class MechMovementAudio {
 
     const isRun = event.mode === 'run';
     const name: SoundName = event.surface === 'hard' ? 'hardStep' : isRun ? 'runStep' : 'step';
-    const speedRatio = clamp(event.speed / TOP_SPEED, 0.2, 1);
+    const speedRatio = clamp(event.speed / TOP_SPEED, 0, 1);
     const legPitchBias = event.leg === 'FL' || event.leg === 'FR' ? 1.04 : 0.95;
     const detune = this.variantFlip ? 1.03 : 0.96;
     this.trigger(
       name,
-      clamp((isRun ? 0.88 : 0.74) * (0.66 + speedRatio * 0.4), 0.35, 1.1),
+      (isRun ? 0.32 : 0.23) * (0.5 + speedRatio * 0.5),
       legPitchBias * detune * (isRun ? 1.04 : 1),
     );
     this.stats.stepsPlayed += 1;

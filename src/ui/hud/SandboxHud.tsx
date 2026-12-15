@@ -6,6 +6,7 @@ import { useGameStore } from '@/stores/useGameStore';
 import type { ReticleTelemetry } from '@/types/engine';
 import { CombatReadout, DefenseReadout } from '@/ui/hud/CombatReadout';
 import { SiegeHud } from '@/ui/hud/SiegeHud';
+import { ArenaHud } from './ArenaHud';
 import { PatrolMap } from '@/ui/hud/PatrolMap';
 import { HuntHud } from './HuntHud';
 import { WeaponReadout } from '@/ui/hud/WeaponReadout';
@@ -16,6 +17,7 @@ export function SandboxHud() {
   const engine = useGameStore((s) => s.engineInstance);
   const cameraMode = useGameStore((s) => s.cameraMode);
   const room = useGameStore((s) => s.room);
+  const arena = engine?.battleMode === 'arena';
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [zoom, setZoom] = useState(0);
@@ -112,7 +114,7 @@ export function SandboxHud() {
       {zoom > 0 && cameraMode !== 'debug-orbit' && <ScopeOverlay zoom={zoom} thermal={thermal} />}
       <div className="hud-top-right">
         <div className="hud-actions">
-          {room.active && room.code && (
+          {!arena && room.active && room.code && (
             <button
               type="button"
               onClick={copyInvite}
@@ -154,7 +156,7 @@ export function SandboxHud() {
           </button>
         </div>
 
-        {room.active && cameraMode !== 'cockpit' && (
+        {!arena && room.active && cameraMode !== 'cockpit' && (
           <div className="hud-squad" aria-label="Squad status">
             {room.players.map((p) => (
               <div key={p.id} className="hud-squad-row">
@@ -323,8 +325,8 @@ export function SandboxHud() {
 
       {engine && <DefenseReadout engine={engine} />}
       {engine && <WeaponReadout engine={engine} />}
-      {engine && <SiegeHud engine={engine} />}
-      {engine && engine.battleMode !== 'siege' && <PatrolMap engine={engine} />}
+      {engine && (arena ? <ArenaHud engine={engine} /> : <SiegeHud engine={engine} />)}
+      {engine && !arena && engine.battleMode !== 'siege' && <PatrolMap engine={engine} />}
       {engine?.battleMode === 'hunt' && <HuntHud engine={engine} />}
       {notice && (
         <div role="status" className="hud-notice">

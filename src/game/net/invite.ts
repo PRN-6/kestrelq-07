@@ -18,11 +18,13 @@ export function isValidRoomCode(code: string): boolean {
   return code.length === CODE_LENGTH && [...code].every((ch) => VALID_CHARS.has(ch));
 }
 
-export function inviteUrlFor(code: string): string {
-  if (typeof window === 'undefined') return `?room=${code}`;
+export function inviteUrlFor(code: string, arena = false): string {
+  if (typeof window === 'undefined') return `?room=${code}${arena ? '&mode=arena' : ''}`;
   const url = new URL(window.location.href);
   url.searchParams.delete('mech');
   url.searchParams.set('room', code);
+  if (arena) url.searchParams.set('mode', 'arena');
+  else url.searchParams.delete('mode');
   return url.toString();
 }
 

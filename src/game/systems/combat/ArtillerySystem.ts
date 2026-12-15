@@ -3,8 +3,8 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
 import { PLAYER_MECH_CATALOG, type PlayerWeaponSpec } from '@/game/entities/mech/PlayerMechCatalog';
-import { COLLISION_GROUPS, hitSurface } from '@/game/physics/CollisionGroups';
-import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { hitSurface } from '@/game/physics/CollisionGroups';
+import type { PhysicsWorld, RaycastHit } from '@/game/physics/PhysicsWorld';
 import { BulletStream } from '@/game/systems/combat/Minigun';
 
 export interface ArtilleryImpactEvent {
@@ -22,6 +22,7 @@ export interface ArtilleryImpactEvent {
 }
 
 interface ActiveShell {
+  readonly blocked: RaycastHit | null;
   readonly pilot?: number;
   readonly mesh: THREE.Mesh;
   readonly prevPos: THREE.Vector3;
@@ -69,7 +70,7 @@ export class ArtillerySystem {
   private excludeBody?: RAPIER.RigidBody;
 
   private readonly shells: ActiveShell[] = [];
-  readonly effects = new MechEffects(this.group);
+  readonly effects: MechEffects;
   /** Rounds of every minigun, in the air next to the shells. */
   readonly bullets: BulletStream;
   private readonly shellGeo = new THREE.CylinderGeometry(0.06, 0.08, 1.35, 8);
@@ -99,11 +100,17 @@ export class ArtillerySystem {
     this.cooldownSec = spec.cooldownSec;
   }
 
-  constructor(scene: THREE.Scene, physicsWorld: PhysicsWorld, excludeBody?: RAPIER.RigidBody) {
+  constructor(
+    scene: THREE.Scene,
+    physicsWorld: PhysicsWorld,
+    excludeBody?: RAPIER.RigidBody,
+    groundAt?: (x: number, z: number) => number,
+  ) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.excludeBody = excludeBody;
     this.group.name = 'ArtilleryBallisticsAndVFX';
+    this.effects = new MechEffects(this.group, undefined, groundAt);
     this.bullets = new BulletStream(this.group, physicsWorld, this.effects);
     this.shellGeo.rotateX(Math.PI * 0.5);
     this.streakGeo.rotateX(Math.PI * 0.5);
@@ -188,6 +195,7 @@ export class ArtillerySystem {
       }
 
       this.shells.push({
+        blocked: this.physicsWorld.muzzleBlock(spawnPos, pilot),
         pilot,
         mesh,
         prevPos: spawnPos.clone(),
@@ -278,16 +286,14 @@ export class ArtillerySystem {
 
       if (segLen > 1e-5) {
         const hitDir = tempSegment.clone().divideScalar(segLen);
-        const hit = this.physicsWorld.castRay(
-          { x: shell.prevPos.x, y: shell.prevPos.y, z: shell.prevPos.z },
-          { x: hitDir.x, y: hitDir.y, z: hitDir.z },
-          segLen,
-          {
-            solid: true,
-            filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
-            excludeRigidBody: this.excludeBody,
-          },
-        );
+        const hit =
+          shell.blocked ??
+          this.physicsWorld.castRay(
+            { x: shell.prevPos.x, y: shell.prevPos.y, z: shell.prevPos.z },
+            { x: hitDir.x, y: hitDir.y, z: hitDir.z },
+            segLen,
+            this.physicsWorld.projectileFilter(shell.pilot, this.excludeBody),
+          );
 
         if (hit) {
           const hitPoint = new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z);

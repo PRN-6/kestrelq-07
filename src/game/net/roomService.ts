@@ -55,9 +55,10 @@ export async function openRoom(
   name: string,
   mech: MechId,
   inBattle: () => boolean,
+  arena = false,
 ): Promise<{ room: Room; code: string }> {
   const { code, key, ice } = await call({ action: 'open' });
-  const room = Room.host(name, mech);
+  const room = Room.host(name, mech, arena);
   room.events.on('closed', () => {
     void call({ action: 'close', code, key }, true).catch(() => undefined);
   });
@@ -75,8 +76,8 @@ async function letPeopleIn(
   let renewed = Date.now();
   while (room.isOpen) {
     const keep = Date.now() - renewed > KEEP_MS;
-    // A full room only asks often enough to stay registered.
-    if (!room.isFull || keep) {
+    // Answer extra arena invites promptly so a third pilot sees "full" instead of a timeout.
+    if (!room.isFull || room.isArena || keep) {
       try {
         const { requests } = await call({ action: 'host', code, key, keep });
         if (keep) renewed = Date.now();

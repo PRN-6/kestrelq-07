@@ -1,11 +1,6 @@
 import * as THREE from 'three';
-import {
-  COLLISION_GROUPS,
-  CollisionLayer,
-  hitSurface,
-  type HitSurface,
-} from '@/game/physics/CollisionGroups';
-import type { PhysicsWorld } from '@/game/physics/PhysicsWorld';
+import { CollisionLayer, hitSurface, type HitSurface } from '@/game/physics/CollisionGroups';
+import type { PhysicsWorld, RaycastHit } from '@/game/physics/PhysicsWorld';
 import type { MechEffects } from '@/game/systems/animation/MechEffects';
 import type { MinigunAim } from '@/game/entities/mech/MinigunRig';
 import { clamp } from '@/utils/math';
@@ -92,6 +87,7 @@ export class MinigunDrive {
 }
 
 interface Round {
+  blocked: RaycastHit | null;
   readonly pilot?: number;
   readonly from: THREE.Vector3;
   readonly at: THREE.Vector3;
@@ -156,8 +152,10 @@ export class BulletStream {
       direction: new THREE.Vector3(),
       age: 0,
       flown: 0,
+      blocked: null,
     };
     Object.assign(round, { pilot, age: 0, flown: 0 });
+    round.blocked = this.physics.muzzleBlock(muzzle, pilot);
     round.from.copy(muzzle);
     round.at.copy(muzzle);
     round.direction.copy(this.aim);
@@ -169,10 +167,14 @@ export class BulletStream {
     for (let i = this.rounds.length - 1; i >= 0; i--) {
       const round = this.rounds[i]!;
       round.age += dt;
-      const hit = this.physics.castRay(round.at, round.direction, reach, {
-        solid: true,
-        filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
-      });
+      const hit =
+        round.blocked ??
+        this.physics.castRay(
+          round.at,
+          round.direction,
+          reach,
+          this.physics.projectileFilter(round.pilot),
+        );
       if (hit) {
         const point = new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z);
         const normal = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z);

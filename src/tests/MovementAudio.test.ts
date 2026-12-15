@@ -65,6 +65,31 @@ describe('Sound clips', () => {
 });
 
 describe('The pilot’s own machine', () => {
+  it('keeps walking quiet on both surfaces and spaces out overlapping servo sounds', () => {
+    const audio = new AudioManager();
+    const play = vi.spyOn(audio, 'play');
+    const movement = new MechMovementAudio(audio);
+    const step = { leg: 'FL', mode: 'walk', speed: 9.2, impactIntensity: 0.25 } as const;
+    for (const surface of ['terrain', 'hard'] as const) {
+      movement.onStepLift(step);
+      movement.onFootTouchdown({ ...step, surface });
+      movement.update(0.12, makeMovementSnapshot({ planarSpeed: step.speed }));
+    }
+    movement.onStepLift(step);
+    expect(play.mock.calls.map(([id]) => id)).toEqual([
+      'servo-a',
+      'step-a',
+      'step-hard',
+      'servo-b',
+    ]);
+    for (const [, options] of play.mock.calls) {
+      expect(options?.volume).toBeGreaterThan(0);
+      expect(options?.volume).toBeLessThan(0.2);
+    }
+    movement.dispose();
+    audio.dispose();
+  });
+
   it('plays steps, jumps, skids and the sprint loop', () => {
     const audio = new AudioManager();
     const playSpy = vi.spyOn(audio, 'play');

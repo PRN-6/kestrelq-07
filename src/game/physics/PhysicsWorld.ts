@@ -226,6 +226,32 @@ export class PhysicsWorld {
     return { rigidBody, collider, turretCollider };
   }
 
+  /** Only a duel makes both pilots valid projectile targets. */
+  duelBodies?: { local: RAPIER.RigidBody; opponent: RAPIER.RigidBody };
+
+  projectileFilter(pilot?: number, fallback?: RAPIER.RigidBody) {
+    const pair = this.duelBodies;
+    return {
+      filterGroups: pair
+        ? COLLISION_GROUPS.HOSTILE_RAY_FILTER
+        : COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
+      excludeRigidBody: pair ? (pilot === undefined ? pair.local : pair.opponent) : fallback,
+    };
+  }
+
+  /** A barrel pushed through cover must still strike the near face of the wall. */
+  muzzleBlock(muzzle: Vector3Snapshot, pilot?: number): RaycastHit | null {
+    if (!this.duelBodies) return null;
+    const options = this.projectileFilter(pilot);
+    const from = options.excludeRigidBody!.translation();
+    const x = muzzle.x - from.x,
+      y = muzzle.y - from.y,
+      z = muzzle.z - from.z;
+    const length = Math.hypot(x, y, z);
+    if (length < 0.001) return null;
+    return this.castRay(from, { x: x / length, y: y / length, z: z / length }, length, options);
+  }
+
   castRay(
     origin: Vector3Snapshot,
     direction: Vector3Snapshot,

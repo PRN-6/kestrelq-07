@@ -9,7 +9,6 @@ import type { EngineEntity } from '@/game/entities/Entity';
 import { poseFor, type KestrelModels } from '@/game/entities/mech/KestrelRig';
 import { PLAYER_MECH_CATALOG, type PlayerMechSpec } from '@/game/entities/mech/PlayerMechCatalog';
 import type { InputManager } from '@/game/input/InputManager';
-import { COLLISION_GROUPS } from '@/game/physics/CollisionGroups';
 import type { CreatedPhysicsBody, PhysicsWorld } from '@/game/physics/PhysicsWorld';
 import { type ArtillerySystem } from '@/game/systems/combat/ArtillerySystem';
 import { aimTurretAtWorldPoint } from '@/game/systems/combat/WeaponMountStub';
@@ -81,6 +80,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   private downed = false;
   readonly minigun = new MinigunDrive();
   readonly ability: MechAbility;
+  onAbility?: () => void;
   private weapon: WeaponId = 'cannon';
   private swapTimer = 0;
   private faceTimer = 0;
@@ -312,7 +312,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
   }
 
   /** `at` replaces the usual starting line, for example inside a fortress. */
-  resetToSpawn(seat = 0, at?: Vector3Snapshot): void {
+  resetToSpawn(seat = 0, at?: Vector3Snapshot, yaw = 0): void {
     this.downed = false;
     this.ability.reset();
     this.minigun.reset();
@@ -334,8 +334,8 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     this.physicsBody.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.prevPhysicsPos.set(spawn.x, spawn.y, spawn.z);
     this.currPhysicsPos.set(spawn.x, spawn.y, spawn.z);
-    this.chassisYaw = 0;
-    this.previousYaw = 0;
+    this.chassisYaw = yaw;
+    this.previousYaw = yaw;
     this.previousGaitPhase = 0;
     this.currentSpeedMps = 0;
     this.grounded = true;
@@ -373,14 +373,14 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       lateralTurnAccel: 0,
     };
 
-    this.movementSystem.reset(0, 0);
+    this.movementSystem.reset(yaw, 0);
     Object.assign(this.stance, poseFor());
     this.models.rig.apply(this.stance);
 
     this.object3D.position.set(spawn.x, 0, spawn.z);
-    this.object3D.rotation.y = 0;
+    this.object3D.rotation.y = yaw;
     this.object3D.updateMatrixWorld(true);
-    this.locomotionSystem.reset(this.models.rig, this.object3D.position, 0);
+    this.locomotionSystem.reset(this.models.rig, this.object3D.position, yaw);
   }
 
   fixedUpdate(fixedDt: number): void {
@@ -396,6 +396,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
     if (
       this.ability.step(fixedDt, activate && this.cameraController.activeMode !== 'debug-orbit')
     ) {
+      this.onAbility?.();
       if (this.ability.active('q07')) {
         this.minigun.heat = 0;
         this.minigun.overheated = false;
@@ -832,11 +833,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       { x: this.aimRayStart.x, y: this.aimRayStart.y, z: this.aimRayStart.z },
       { x: this.aimDir.x, y: this.aimDir.y, z: this.aimDir.z },
       maxCastRange,
-      {
-        solid: true,
-        filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
-        excludeRigidBody: this.physicsBody.rigidBody,
-      },
+      this.physicsWorld.projectileFilter(undefined, this.physicsBody.rigidBody),
     );
 
     if (crosshairHit) {
@@ -879,11 +876,7 @@ export class PlayerMechProxy implements EngineEntity, CameraTargetProvider {
       { x: this.tempMuzzlePos.x, y: this.tempMuzzlePos.y, z: this.tempMuzzlePos.z },
       { x: this.tempMuzzleDir.x, y: this.tempMuzzleDir.y, z: this.tempMuzzleDir.z },
       Math.min(maxCastRange, aimTargetDist),
-      {
-        solid: true,
-        filterGroups: COLLISION_GROUPS.PROJECTILE_RAY_FILTER,
-        excludeRigidBody: this.physicsBody.rigidBody,
-      },
+      this.physicsWorld.projectileFilter(undefined, this.physicsBody.rigidBody),
     );
 
     const barrelRange = barrelHit ? barrelHit.distance : aimTargetDist;

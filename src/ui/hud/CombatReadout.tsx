@@ -92,7 +92,7 @@ export function DefenseReadout({ engine }: { engine: GameEngine }) {
         className="pointer-events-none fixed inset-0 opacity-0"
         style={{ background: 'radial-gradient(ellipse, transparent 37%, rgba(197,49,23,0.84))' }}
       />
-      {hull === 0 && (
+      {hull === 0 && engine.battleMode !== 'arena' && (
         <div
           role="status"
           className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-[#130908]/70 font-mono uppercase"

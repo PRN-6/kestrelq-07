@@ -148,6 +148,9 @@ export function KestrelBay() {
   const setCoopPanelOpen = useGameStore((s) => s.setCoopPanelOpen);
   const stage = engine?.inspection;
   const [inviteCode] = useState(() => initialRoomCodeFromUrl());
+  const [arenaPanel, setArenaPanel] = useState(
+    () => !!inviteCode && new URLSearchParams(window.location.search).get('mode') === 'arena',
+  );
   const [switchingMech, setSwitchingMech] = useState(false);
   const [pilotOpen, setPilotOpen] = useState(false);
 
@@ -264,15 +267,41 @@ export function KestrelBay() {
         <span className="k-online">
           <i /> SYSTEM ONLINE
         </span>
+        {!room.active && (
+          <button
+            type="button"
+            className="k-coop k-arena"
+            disabled={switchingMech}
+            title="Normal mode · Play a private duel with a friend"
+            onClick={() => {
+              setArenaPanel(true);
+              setCoopPanelOpen(true);
+            }}
+          >
+            <svg
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              aria-hidden="true"
+            >
+              <path d="M2 3v14l6-7-6-7Zm16 0v14l-6-7 6-7Z" />
+            </svg>
+            1v1 Arena
+          </button>
+        )}
         <button
           type="button"
           className={`k-coop ${room.active ? 'is-linked' : ''}`}
-          onClick={() => setCoopPanelOpen(true)}
+          onClick={() => {
+            setArenaPanel(!!room.arena);
+            setCoopPanelOpen(true);
+          }}
         >
           <Icon name="squad" />
           <span>
             {room.active
-              ? `Room ${room.code} (${room.players.length}/${MAX_PLAYERS})`
+              ? `Room ${room.code} (${room.players.length}/${room.arena ? 2 : MAX_PLAYERS})`
               : 'Squad co-op'}
           </span>
         </button>
@@ -295,7 +324,11 @@ export function KestrelBay() {
           <Icon name="settings" />
         </button>
         <span className="k-sep" aria-hidden="true" />
-        {room.active && !room.isHost ? (
+        {room.active && room.arena ? (
+          <button type="button" className="k-launch" onClick={() => setCoopPanelOpen(true)}>
+            1v1 Arena <Icon name="launch" />
+          </button>
+        ) : room.active && !room.isHost ? (
           <button type="button" className="k-launch" onClick={() => setCoopPanelOpen(true)}>
             Squad linked <Icon name="launch" />
           </button>
@@ -557,7 +590,11 @@ export function KestrelBay() {
         </div>
       </aside>
       {coopPanelOpen && (
-        <CoopPanel initialCode={inviteCode} onClose={() => setCoopPanelOpen(false)} />
+        <CoopPanel
+          initialCode={inviteCode}
+          arenaPanel={arenaPanel}
+          onClose={() => setCoopPanelOpen(false)}
+        />
       )}
       {pilotOpen && <PilotPanel onClose={() => setPilotOpen(false)} />}
     </div>

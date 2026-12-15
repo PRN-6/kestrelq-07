@@ -10,6 +10,7 @@ export function PauseMenu() {
   const room = useGameStore((s) => s.room);
   const siege = engine?.battleMode === 'siege';
   const hunt = engine?.battleMode === 'hunt';
+  const arena = engine?.arenaInfo;
 
   const [invite, setInvite] = useState('Copy invite link');
   const copyInvite = async () => {
@@ -25,14 +26,26 @@ export function PauseMenu() {
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0c0b]/75 p-4">
       <TacticalPanel
-        title="SIMULATION SUSPENDED"
-        subtitle={room.active ? 'CO-OP BATTLE CONTINUES LIVE' : 'FIXED PHYSICS & INPUT LOCKED'}
-        badge={room.active ? `CO-OP ${room.code}` : 'PAUSED'}
+        title={arena ? '1v1 Arena' : 'SIMULATION SUSPENDED'}
+        subtitle={
+          arena
+            ? 'MATCH CONTINUES LIVE'
+            : room.active
+              ? 'CO-OP BATTLE CONTINUES LIVE'
+              : 'FIXED PHYSICS & INPUT LOCKED'
+        }
+        badge={
+          arena
+            ? `${arena.score[0]} – ${arena.score[1]}`
+            : room.active
+              ? `CO-OP ${room.code}`
+              : 'PAUSED'
+        }
         onClose={() => engine?.resume()}
         className="max-h-[90dvh] w-full max-w-sm"
       >
         <div className="space-y-2.5">
-          {engine && (
+          {engine && !arena && (
             <div className="flex flex-wrap justify-between gap-1 font-mono text-[10px] text-[#9fa59b] uppercase">
               <SectorReadout engine={engine} />
               <HostileCount engine={engine} />
@@ -51,7 +64,7 @@ export function PauseMenu() {
                   </span>
                 </div>
               ))}
-              {room.code && (
+              {!arena && room.code && (
                 <TacticalButton variant="secondary" onClick={() => void copyInvite()}>
                   {invite}
                 </TacticalButton>
@@ -64,7 +77,7 @@ export function PauseMenu() {
           <TacticalButton variant="secondary" onClick={() => engine?.openSettings()}>
             System Settings
           </TacticalButton>
-          {!room.active || room.isHost ? (
+          {arena ? null : !room.active || room.isHost ? (
             <TacticalButton
               variant="amber"
               onClick={() => {

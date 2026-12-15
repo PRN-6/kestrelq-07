@@ -75,9 +75,9 @@ export function EngineHost({ rebootToken }: EngineHostProps) {
       engine.events.on('room:changed', (room) => {
         const store = useGameStore.getState();
         store.setRoom(room);
-        if (room.closedReason === 'host-left') {
+        if (room.closedReason === 'host-left' || room.closedReason === 'opponent-left') {
           store.setCoopPanelOpen(true);
-        }
+        } else if (room.inBattle && store.coopPanelOpen) store.setCoopPanelOpen(false);
       }),
       engine.events.on('mech:changed', ({ mechId }) => {
         useGameStore.getState().setMechId(mechId);

@@ -5,6 +5,7 @@ import { AssetManager } from '@/game/core/AssetManager';
 import type { PeerLink } from '@/game/net/PeerLink';
 import { PILOT_SPAWNS } from '@/game/siege/FortressPlan';
 import { SITES } from '@/game/hunt/HuntMission';
+import { arenaSpawn, YARD_Z } from '@/game/arena/Switchyard';
 import { heightAt } from '@/game/world/terrain/Valley';
 import { SERVICE_STOPS } from '@/game/world/Frontier';
 import { parseKestrel } from './parseKestrel';
@@ -171,6 +172,106 @@ async function twoEngines(
 afterEach(() => vi.restoreAllMocks());
 
 describe('GameEngine co-op session lifecycle', () => {
+  it('plays a private 1v1 through side swaps, a guest win, rematch and disconnect', async () => {
+    const { host, guest } = await twoEngines();
+    const inner = (engine: GameEngine) => engine as any;
+    let now = 0;
+    const run = async (seconds: number) => {
+      for (const end = now + seconds * 1000; now < end;) {
+        now += 50;
+        inner(host).gameLoop.tick(now);
+        inner(guest).gameLoop.tick(now);
+        await Promise.resolve();
+      }
+    };
+    try {
+      const code = await host.createRoom('Alpha', true);
+      host.deployRoom('arena');
+      expect(host.currentPhase).toBe('menu');
+      await guest.joinRoom(code, 'Bravo');
+      await flush();
+      expect(guest.roomState.arena).toBe(true);
+      host.deployRoom('patrol');
+      expect(host.currentPhase).toBe('menu');
+      host.deployRoom('arena');
+      await flush();
+      await run(0.45);
+      for (const engine of [host, guest]) {
+        expect(engine.battleMode).toBe('arena');
+        expect(engine.combatStatus.hostilesTotal).toBe(0);
+        expect(engine.arenaInfo?.phase).toBe('countdown');
+        expect(inner(engine).cameraController.yawRadians).toBe(engine === host ? 0 : Math.PI);
+      }
+      await run(3);
+      const shoot = async (engine: GameEngine) => {
+        const sign = engine === host ? 1 : -1;
+        expect(
+          inner(engine).artillerySystem.fire(
+            new THREE.Vector3(12, 1.6, YARD_Z + sign * 9),
+            new THREE.Vector3(0, 0, -sign),
+          ),
+        ).toBe(true);
+        await run(0.95);
+        expect(guest.arenaInfo).toEqual(host.arenaInfo);
+      };
+      for (let round = 1; round <= 3; round++) {
+        expect(host.arenaInfo?.phase).toBe('live');
+        for (const [seat, engine] of [host, guest].entries()) {
+          const spawn = arenaSpawn(seat, round);
+          expect(inner(engine).playerMech.getPositionSnapshot().z).toBeCloseTo(spawn.z);
+          expect(engine.playerDefense.hull).toBe(100);
+          // Move the two mechs into an open lane and exchange actual shells.
+          inner(engine).playerMech.resetToSpawn(seat, {
+            x: 12,
+            y: 1.34,
+            z: YARD_Z + (seat ? -12 : 12),
+          });
+        }
+        await run(0.35);
+        await shoot(host);
+        expect(guest.playerDefense.hull).toBe(66);
+        await shoot(guest);
+        expect(host.playerDefense.hull).toBe(66);
+        await shoot(guest);
+        await shoot(guest);
+        expect(host.arenaInfo?.score).toEqual([0, round]);
+        if (round < 3) {
+          expect(guest.arenaInfo?.phase).toBe('break');
+          await run(4.65);
+        }
+      }
+      expect(host.currentPhase).toBe('debrief');
+      expect(guest.currentPhase).toBe('debrief');
+      host.resetSandbox();
+      host.resume();
+      await run(0.4);
+      expect(guest.arenaInfo).toMatchObject({
+        phase: 'countdown',
+        score: [0, 0],
+        hull: [100, 100],
+      });
+      expect(guest.currentPhase).toBe('playing');
+      guest.leaveRoom();
+      await flush();
+      expect(host.roomState).toMatchObject({
+        code,
+        active: true,
+        inBattle: false,
+        closedReason: 'opponent-left',
+      });
+      for (const engine of [host, guest]) {
+        expect(engine.currentPhase).toBe('menu');
+        expect(engine.arenaInfo).toBeNull();
+        expect(inner(engine).physicsWorld.duelBodies).toBeUndefined();
+        expect(inner(engine).scene.getObjectByName('Switchyard · 1v1')).toBeUndefined();
+        expect(inner(engine).environment.group.visible).toBe(true);
+      }
+    } finally {
+      host.dispose();
+      guest.dispose();
+    }
+  }, 60000);
+
   it('connects host and guest engines, deploys together, keeps battle running on pause, resets, and cleans up on host leave', async () => {
     const { host, guest } = await twoEngines();
 

@@ -10,51 +10,63 @@ export function DebriefScreen() {
   const room = useGameStore((s) => s.room);
   const [info] = useState(() => engine?.siegeInfo ?? null);
   const [hunt] = useState(() => engine?.huntInfo ?? null);
-  if (!engine || (!info && !hunt)) return null;
+  const arena = engine?.arenaInfo;
+  if (!engine || (!info && !hunt && !arena)) return null;
 
-  const won = (hunt ?? info)?.phase === 'won';
+  const won = arena ? arena.hull[room.selfId] !== 0 : (hunt ?? info)?.phase === 'won';
   const minutes = Math.floor((info?.elapsed ?? 0) / 60);
-  const rows = hunt
-    ? [
-        [
-          'Titan grid',
-          hunt.grid
-            ? 'E ' + digits(hunt.grid.east) + ' · N ' + digits(hunt.grid.north)
-            : 'Signal lost',
-        ],
-        ['Heavy artillery', won ? 'Direct hit' : 'No confirmed strike'],
-        ['Time remaining', clock(hunt.remaining)],
-        ['Godown 07', won ? 'Secured' : 'Destroyed'],
-      ]
-    : info
+  const rows = arena
+    ? room.players.map((p) => [
+        p.name + (p.id === room.selfId ? ' (you)' : ''),
+        String(arena.score[p.id]),
+      ])
+    : hunt
       ? [
-          ['Waves repelled', `${won ? info.waves : info.wave - 1} of ${info.waves}`],
-          ['Tide machines destroyed', String(info.kills)],
-          ['Command bunker', won ? `${Math.ceil(info.core * 100)}% intact` : 'Destroyed'],
-          ['Time held', `${minutes}:${String(info.elapsed % 60).padStart(2, '0')}`],
+          [
+            'Titan grid',
+            hunt.grid
+              ? 'E ' + digits(hunt.grid.east) + ' · N ' + digits(hunt.grid.north)
+              : 'Signal lost',
+          ],
+          ['Heavy artillery', won ? 'Direct hit' : 'No confirmed strike'],
+          ['Time remaining', clock(hunt.remaining)],
+          ['Godown 07', won ? 'Secured' : 'Destroyed'],
         ]
-      : [];
+      : info
+        ? [
+            ['Waves repelled', `${won ? info.waves : info.wave - 1} of ${info.waves}`],
+            ['Tide machines destroyed', String(info.kills)],
+            ['Command bunker', won ? `${Math.ceil(info.core * 100)}% intact` : 'Destroyed'],
+            ['Time held', `${minutes}:${String(info.elapsed % 60).padStart(2, '0')}`],
+          ]
+        : [];
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0c0b]/55 px-4">
       <div className="w-full max-w-md">
         <TacticalPanel
           title={
-            hunt
+            arena
               ? won
-                ? 'Titan destroyed'
-                : 'Nuclear impact'
-              : won
-                ? 'Strongpoint held'
-                : 'Strongpoint lost'
+                ? 'Duel won'
+                : 'Duel lost'
+              : hunt
+                ? won
+                  ? 'Titan destroyed'
+                  : 'Nuclear impact'
+                : won
+                  ? 'Strongpoint held'
+                  : 'Strongpoint lost'
           }
           subtitle={
-            hunt
-              ? won
-                ? 'Bastion stopped the launch'
-                : 'The Titan fired on Vesper Crossing'
-              : won
-                ? 'The Tide is in retreat'
-                : `The line broke in wave ${info?.wave}: ${info?.waveName}`
+            arena
+              ? 'Switchyard · Normal 1v1 · Rounds won'
+              : hunt
+                ? won
+                  ? 'Bastion stopped the launch'
+                  : 'The Titan fired on Vesper Crossing'
+                : won
+                  ? 'The Tide is in retreat'
+                  : `The line broke in wave ${info?.wave}: ${info?.waveName}`
           }
           badge={won ? 'Victory' : 'Defeat'}
         >
@@ -75,7 +87,7 @@ export function DebriefScreen() {
                   engine.resume();
                 }}
               >
-                {hunt ? 'Hunt again' : 'Defend again'}
+                {arena ? 'Rematch' : hunt ? 'Hunt again' : 'Defend again'}
               </TacticalButton>
             ) : (
               <div className="border border-[#252b27] bg-[#0d0f0e]/80 px-3 py-2 text-center font-mono text-[11px] text-[#9fa59b]">

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { TITAN_MISSION_ENABLED } from '@/config/features';
+import { ARENA_WINS } from '@/game/arena/ArenaMatch';
 import {
   inviteUrlFor,
   isValidRoomCode,
@@ -15,11 +16,13 @@ import { TacticalButton } from '@/ui/components/TacticalButton';
 import { TacticalPanel } from '@/ui/components/TacticalPanel';
 
 function describeProblem(problem: string): string {
-  switch (problem as RoomProblem) {
+  switch (problem as RoomProblem | 'opponent-left') {
+    case 'opponent-left':
+      return 'Your opponent left. Share the same code to play again.';
     case 'no-room':
       return 'Room not found or expired. Check the 5-character code.';
     case 'full':
-      return 'This room is full (4/4 pilots).';
+      return 'This room is full. Ask the host for a new code.';
     case 'version':
       return 'Game version mismatch with the host. Refresh the page and try again.';
     case 'no-answer':
@@ -39,14 +42,18 @@ function describeProblem(problem: string): string {
 
 export function CoopPanel({
   initialCode = '',
+  arenaPanel = false,
   onClose,
 }: {
   initialCode?: string;
+  arenaPanel?: boolean;
   onClose: () => void;
 }) {
   const engine = useGameStore((s) => s.engineInstance);
   const mechId = useGameStore((s) => s.mechId);
   const room = useGameStore((s) => s.room);
+  const arena = room.active ? room.arena : arenaPanel;
+  const capacity = arena ? 2 : MAX_PLAYERS;
   const assignedSpec = PLAYER_MECH_CATALOG[mechId] ?? PLAYER_MECH_CATALOG.q07;
 
   const [callsign, setCallsign] = useState(() => loadSavedCallsign() || 'Pilot');
@@ -85,7 +92,7 @@ export function CoopPanel({
     setError(null);
     setBusy('create');
     try {
-      await engine.createRoom(persistName());
+      await engine.createRoom(persistName(), arena);
     } catch (err) {
       const msg =
         err instanceof RoomTrouble ? describeProblem(err.problem) : 'Failed to create room.';
@@ -142,15 +149,58 @@ export function CoopPanel({
       className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#0a0c0b]/82 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Co-op Squad Room"
+      aria-label={arena ? '1v1 Arena Room' : 'Co-op Squad Room'}
     >
       <TacticalPanel
-        title="CO-OP SQUAD LINK"
-        subtitle="DIRECT P2P WEBRTC // UP TO 4 PILOTS"
+        title={arena ? '1v1 Arena' : 'CO-OP SQUAD LINK'}
+        subtitle={
+          arena ? 'Normal · Private match · 2 pilots' : 'DIRECT P2P WEBRTC // UP TO 4 PILOTS'
+        }
         badge={room.active ? (room.isHost ? 'HOST' : 'LINKED') : 'STANDBY'}
         onClose={onClose}
         className="max-h-[90dvh] w-full max-w-2xl"
       >
+        {arena && (
+          <div className="mb-4 flex items-center gap-4 border border-[#59462a] bg-[#1e1c16] p-3 font-mono">
+            <svg viewBox="-58 -78 116 156" aria-hidden="true" className="h-20 w-16 shrink-0">
+              <rect
+                x="-56"
+                y="-76"
+                width="112"
+                height="152"
+                fill="#101413"
+                stroke="#817d6e"
+                strokeWidth="3"
+              />
+              {[0, 180].map((angle) => (
+                <g key={angle} transform={`rotate(${angle})`}>
+                  <path d="M31 -46h16v92H31z" fill="#344242" />
+                  <path d="M31 -18h16v36H31z" fill="#738888" />
+                  <path
+                    d="M34 35l5-5 5 5M34 -35l5 5 5-5"
+                    fill="none"
+                    stroke="#ecc075"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M-7 37h14v4H-7z M15 18h4v16h-4z M-21 19h10v4h-10z M5 7h6v6H5z M21 -9h4V1h-4z M-25 46h8v4h-8z M-5 -3h10v6H-5z"
+                    fill="#b9b9ab"
+                  />
+                  <path d="M0 53l-6 11 6-2 6 2z" fill={angle ? '#58cadc' : '#efac49'} />
+                </g>
+              ))}
+            </svg>
+            <div>
+              <div className="text-xs font-semibold tracking-wider text-[#efb353] uppercase">
+                Switchyard · First to {ARENA_WINS}
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[#c3c6bb]">
+                Take the ramps for high ground or use the walls for cover. Win a round by disabling
+                your opponent. Switch sides after each round.
+              </p>
+            </div>
+          </div>
+        )}
         {(error || closedNotice) && (
           <div className="mb-4 flex items-center justify-between gap-3 border border-[#c84b3b]/60 bg-[#261210]/90 px-3 py-2 font-mono text-xs text-[#ffb3a6]">
             <span>{error ?? closedNotice}</span>
@@ -198,7 +248,9 @@ export function CoopPanel({
                     Create Room
                   </div>
                   <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-[#98a4aa]">
-                    Open a 5-character squad code and share it with up to 3 friends.
+                    {arena
+                      ? 'Share a private code or invite link with one friend.'
+                      : 'Open a 5-character squad code and share it with up to 3 friends.'}
                   </p>
                 </div>
                 <div className="mt-4">
@@ -285,7 +337,7 @@ export function CoopPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => room.code && void copyText('link', inviteUrlFor(room.code))}
+                  onClick={() => room.code && void copyText('link', inviteUrlFor(room.code, arena))}
                   className="cursor-pointer border border-[#6a7a5a] bg-[#1a2218] px-3 py-1.5 text-[#b7d19b] hover:bg-[#232f20]"
                 >
                   {copied === 'link' ? 'Invite Link Copied' : 'Copy Invite Link'}
@@ -295,13 +347,13 @@ export function CoopPanel({
 
             <div>
               <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-[#98a4aa] uppercase">
-                <span>Squad Roster</span>
+                <span>{arena ? 'Duel pilots' : 'Squad Roster'}</span>
                 <span>
-                  {room.players.length}/{MAX_PLAYERS} Pilots
+                  {room.players.length}/{capacity} Pilots
                 </span>
               </div>
               <div className="space-y-1.5">
-                {Array.from({ length: MAX_PLAYERS }, (_, slot) => {
+                {Array.from({ length: capacity }, (_, slot) => {
                   const pilot = room.players[slot];
                   if (!pilot) {
                     return (
@@ -361,7 +413,16 @@ export function CoopPanel({
                 >
                   Inspect Mech
                 </button>
-                {room.isHost ? (
+                {room.isHost && arena ? (
+                  <button
+                    type="button"
+                    disabled={room.players.length !== 2}
+                    onClick={() => engine?.deployRoom('arena')}
+                    className="cursor-pointer bg-[#efb353] px-4 py-2 font-mono text-xs font-bold tracking-wider text-[#16181a] uppercase hover:bg-[#ffcb74] disabled:cursor-default disabled:opacity-50"
+                  >
+                    {room.players.length === 2 ? 'Start 1v1' : 'Waiting for friend'}
+                  </button>
+                ) : room.isHost ? (
                   <>
                     <button
                       type="button"

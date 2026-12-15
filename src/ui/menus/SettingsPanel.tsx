@@ -210,6 +210,7 @@ export function SettingsPanel() {
   const requestEngineReboot = useGameStore((s) => s.requestEngineReboot);
   const settings = useSettingsStore();
   const inBattle = engine?.settingsOpenedFromBattle ?? false;
+  const arena = engine?.battleMode === 'arena';
   const gpuChangePending =
     activeGpuPreference !== null &&
     (settings.gpuPreference ?? 'high-performance') !== activeGpuPreference;
@@ -274,22 +275,28 @@ export function SettingsPanel() {
         footer={footer}
         className="max-h-[90dvh] w-full max-w-4xl"
       >
-        <div className="mb-4 grid gap-3 border-b border-[#252b27] pb-4 sm:grid-cols-2 sm:gap-6">
-          <ModeSelector
-            label="Time of day"
-            shortcut="N"
-            options={['day', 'night', 'cycle'] as const}
-            value={settings.timeOfDay}
-            onSelect={(timeOfDay) => settings.updateSettings({ timeOfDay })}
-          />
-          <ModeSelector
-            label="Weather"
-            shortcut="P"
-            options={['clear', 'rain', 'dynamic'] as const}
-            value={settings.weather}
-            onSelect={(weather) => settings.updateSettings({ weather })}
-          />
-        </div>
+        {arena ? (
+          <p className="mb-4 border-b border-[#252b27] pb-4 font-mono text-xs text-[#efb353]">
+            Both pilots play in clear daylight. The duel continues while settings are open.
+          </p>
+        ) : (
+          <div className="mb-4 grid gap-3 border-b border-[#252b27] pb-4 sm:grid-cols-2 sm:gap-6">
+            <ModeSelector
+              label="Time of day"
+              shortcut="N"
+              options={['day', 'night', 'cycle'] as const}
+              value={settings.timeOfDay}
+              onSelect={(timeOfDay) => settings.updateSettings({ timeOfDay })}
+            />
+            <ModeSelector
+              label="Weather"
+              shortcut="P"
+              options={['clear', 'rain', 'dynamic'] as const}
+              value={settings.weather}
+              onSelect={(weather) => settings.updateSettings({ weather })}
+            />
+          </div>
+        )}
         <div className="grid gap-5 md:grid-cols-2">
           {/* Rendering & Quality */}
           <div className="space-y-2.5">
@@ -347,9 +354,10 @@ export function SettingsPanel() {
               }),
             )}
 
-            {toggleRow('Rapier Physics Wireframe', settings.physicsDebug, () =>
-              settings.updateSettings({ physicsDebug: !settings.physicsDebug }),
-            )}
+            {!arena &&
+              toggleRow('Rapier Physics Wireframe', settings.physicsDebug, () =>
+                settings.updateSettings({ physicsDebug: !settings.physicsDebug }),
+              )}
           </div>
 
           {/* Camera, Controls & Audio */}

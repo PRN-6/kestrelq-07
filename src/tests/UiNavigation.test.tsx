@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TITAN_MISSION_ENABLED } from '@/config/features';
 import { GameEngine } from '@/game/core/GameEngine';
+import { FIRST_ROUND } from '@/game/arena/ArenaMatch';
+import { inviteUrlFor, parseRoomCode } from '@/game/net/invite';
+import { DebriefScreen } from '@/ui/menus/DebriefScreen';
 import { useGameStore } from '@/stores/useGameStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { SandboxHud } from '@/ui/hud/SandboxHud';
@@ -17,6 +20,65 @@ afterEach(() => {
 });
 
 describe('UI navigation, exit controls & co-op HUD', () => {
+  it('opens a two-seat arena, gates deployment and shows the duel HUD and rematch', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const host = document.createElement('div');
+    const engine = new GameEngine(host, useSettingsStore.getState());
+    const deploy = vi.spyOn(engine, 'deployRoom');
+    const store = useGameStore.getState();
+    store.setEngineInstance(engine);
+    const root = createRoot(host);
+    const button = (text: string) =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
+    const link = inviteUrlFor('K7M3P', true);
+    expect(parseRoomCode(link)).toBe('K7M3P');
+    expect(new URL(link).searchParams.get('mode')).toBe('arena');
+    try {
+      act(() => root.render(<KestrelBay />));
+      act(() => button('1v1 Arena').click());
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Switchyard');
+      const pilots = [
+        { id: 0, name: 'Alpha', mech: 'q07' as const, hull: 100, down: false },
+        { id: 1, name: 'Bravo', mech: 'sniper' as const, hull: 100, down: false },
+      ];
+      const room = {
+        ...store.room,
+        active: true,
+        arena: true,
+        code: 'K7M3P',
+        isHost: true,
+        selfId: 0,
+      };
+      act(() => store.setRoom({ ...room, players: pilots.slice(0, 1) }));
+      expect(button('Waiting for friend').disabled).toBe(true);
+      const copied = Promise.resolve();
+      const writeText = vi.fn(() => copied);
+      vi.stubGlobal('navigator', { clipboard: { writeText } });
+      await act(async () => {
+        button('Copy Invite Link').click();
+        await copied;
+      });
+      expect(writeText).toHaveBeenCalledWith(link);
+      expect(button('Invite Link Copied')).toBeTruthy();
+      act(() => store.setRoom({ ...room, players: pilots }));
+      act(() => button('Start 1v1').click());
+      expect(deploy).toHaveBeenCalledWith('arena');
+      vi.spyOn(engine, 'battleMode', 'get').mockReturnValue('arena');
+      const score = vi.spyOn(engine, 'arenaInfo', 'get').mockReturnValue(FIRST_ROUND);
+      act(() => root.render(<SandboxHud />));
+      expect(host.textContent).toContain('Ready in 3');
+      expect(host.querySelector('[aria-label="Squad status"]')).toBeNull();
+      expect(host.querySelector('[aria-label="Arena score"]')?.textContent).toContain('Bravo');
+      score.mockReturnValue({ phase: 'finished', seconds: 0, score: [3, 1], hull: [24, 0] });
+      act(() => root.render(<DebriefScreen />));
+      expect(host.textContent).toContain('Duel won');
+      expect(button('Rematch')).toBeTruthy();
+    } finally {
+      act(() => root.unmount());
+      store.setCoopPanelOpen(false);
+    }
+  });
+
   it('shows Pause/Menu button and Co-op squad status in SandboxHud', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const host = document.createElement('div');

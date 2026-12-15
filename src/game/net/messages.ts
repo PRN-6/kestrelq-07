@@ -1,5 +1,5 @@
 import type { SiegeSnapshot } from '@/game/siege/SiegeDirector';
-import type { BattleMode, GrappleState, SiegePhase } from '@/types/engine';
+import type { ArenaInfo, BattleMode, GrappleState, SiegePhase } from '@/types/engine';
 import { resolvePlayerMechId, type PlayerMechId } from '@/types/mech';
 import type { JumpPhase } from '@/game/systems/movement/ProxyMovementSystem';
 import { WAVES } from '@/game/siege/SiegePlan';
@@ -13,7 +13,7 @@ import {
 } from '@/game/hunt/HuntMission';
 
 /** Raise this whenever the messages change, so old tabs get a clear notice. */
-export const PROTOCOL = 5;
+export const PROTOCOL = 6;
 export const MAX_PLAYERS = 4;
 export const NAME_LENGTH = 16;
 
@@ -107,6 +107,8 @@ export type GameMessage =
   | { t: 'hurt'; battle: number; amount: number }
   | { t: 'start'; battle: number; mode: BattleMode }
   | { t: 'reset'; battle: number; mode: BattleMode }
+  | { t: 'arena'; battle: number; s: ArenaInfo }
+  | { t: 'ability'; battle: number }
   | { t: 'siege'; battle: number; s: SiegeSnapshot }
   | { t: 'hunt'; battle: number; s: HuntSnapshot }
   | { t: 'order'; battle: number; action: HuntAction }
@@ -116,7 +118,7 @@ export type GameMessage =
 /** Messages the room itself handles. */
 export type RoomMessage =
   | { t: 'hello'; protocol: number; name: string; mech: MechId }
-  | { t: 'welcome'; you: number; players: RoomPlayer[] }
+  | { t: 'welcome'; you: number; players: RoomPlayer[]; arena: boolean }
   | { t: 'players'; players: RoomPlayer[] }
   | { t: 'refused'; reason: 'full' | 'version' }
   | { t: 'bye' };
@@ -351,8 +353,28 @@ function read(m: Record<string, unknown>): Message {
       return {
         t: m.t,
         battle: whole(m.battle, 1, 1e9),
-        mode: m.mode === 'siege' || m.mode === 'hunt' ? m.mode : 'patrol',
+        mode: m.mode === 'siege' || m.mode === 'hunt' || m.mode === 'arena' ? m.mode : 'patrol',
       };
+    case 'ability':
+      return { t: 'ability', battle: whole(m.battle, 1, 1e9) };
+    case 'arena': {
+      const s = m.s as Record<string, unknown>;
+      const phase = s.phase;
+      if (phase !== 'countdown' && phase !== 'live' && phase !== 'break' && phase !== 'finished')
+        throw new Malformed();
+      const score = list(s.score, 2);
+      const hull = list(s.hull, 2);
+      return {
+        t: 'arena',
+        battle: whole(m.battle, 1, 1e9),
+        s: {
+          phase,
+          seconds: whole(s.seconds, 0, 10),
+          score: [whole(score[0], 0, 3), whole(score[1], 0, 3)],
+          hull: [whole(hull[0], 0, 100), whole(hull[1], 0, 100)],
+        },
+      };
+    }
     case 'hunt':
       return { t: 'hunt', battle: whole(m.battle, 1, 1e9), s: hunt(m.s) };
     case 'order': {
@@ -410,6 +432,7 @@ function read(m: Record<string, unknown>): Message {
     case 'welcome':
       return {
         t: 'welcome',
+        arena: m.arena === true,
         you: whole(m.you, 0, MAX_PLAYERS - 1),
         players: list(m.players, MAX_PLAYERS).map(player),
       };

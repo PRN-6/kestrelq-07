@@ -79,9 +79,9 @@ export class CameraController {
   }
 
   /** Looks straight ahead again, in whichever view is active. */
-  resetView(): void {
-    this.thirdPersonMode.reset();
-    this.cockpitMode.face(0, 0);
+  resetView(yaw = 0): void {
+    this.thirdPersonMode.reset(yaw);
+    this.cockpitMode.face(yaw, 0);
     this.scoped = false;
     this.thermal = true;
     this.zoomIndex = 0;

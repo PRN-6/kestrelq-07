@@ -4,7 +4,15 @@ A browser-based 3D third-person mech combat game foundation built with native **
 
 > Choose **Main mission · Titan** to hunt the railgun carrier, **Defend the fortress** to hold Strongpoint Vesper against six waves, or **Free roam** to explore the valley. All three work solo or with 2–4 pilots. Open **Squad Co-op** to host or join a room.
 
-## Co-op Multiplayer & Vercel Deployment
+## Normal 1v1 Arena
+
+Pick a mech in the hangar, open **1v1 Arena** and choose **Create Room**. Send one friend the five-character code or **Copy Invite Link**. Your friend opens **1v1 Arena**, enters the code and chooses **Join Room**. The link fills in the code automatically. Both pilots need the same game server and version.
+
+The host selects **Start 1v1** when both pilots are in the room. Switchyard has a walled center lane, low cover and two raised platforms with ramps at both ends. Disable the other mech to win a round. Both pilots return at full hull and switch ends between rounds. First to three wins. The host can choose **Rematch** without creating a new room.
+
+The host resolves hits and scores. The match stays live while menus are open. If the guest leaves, the host can reuse the code. If the host leaves, the room closes.
+
+## Multiplayer & Vercel Deployment
 
 Players connect directly browser-to-browser using **WebRTC** data channels (`src/game/net/`) while a lightweight serverless endpoint ([api/rooms.ts](api/rooms.ts)) matches 5-character room codes (`?room=CODE` invite links supported) and exchanges WebRTC offers/answers.
 

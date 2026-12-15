@@ -5,6 +5,7 @@ import { isValidRoomCode, parseRoomCode } from '@/game/net/invite';
 import { encode, MAX_PLAYERS, PROTOCOL, type MechState } from '@/game/net/messages';
 import type { PeerLink } from '@/game/net/PeerLink';
 import { Room } from '@/game/net/Room';
+import { FIRST_ROUND } from '@/game/arena/ArenaMatch';
 import { StateTrack } from '@/game/net/StateTrack';
 
 function pairLinks(): [PeerLink, PeerLink] {
@@ -65,6 +66,25 @@ function makeMechState(x = 0, z = 0, hull = 100): MechState {
 }
 
 describe('Room service, WebRTC Room protocol & StateTrack', () => {
+  it('reserves one rival seat and accepts scores only from the arena host', async () => {
+    const host = Room.host('Host', 'q07', true);
+    const [a, b] = pairLinks();
+    host.admit(a);
+    const rival = await Room.join(b, 'Rival', 'brawler');
+    expect(rival.isArena).toBe(true);
+    expect(host.isFull).toBe(true);
+    const [c, d] = pairLinks();
+    host.admit(c);
+    await expect(Room.join(d, 'Third', 'q07')).rejects.toThrow('full');
+    const received: string[] = [];
+    host.events.on('message', ({ message }) => received.push(message.t));
+    rival.send({ t: 'arena', battle: 1, s: { ...FIRST_ROUND, phase: 'finished', score: [0, 3] } });
+    rival.send({ t: 'ability', battle: 1 });
+    await Promise.resolve();
+    expect(received).toEqual(['ability']);
+    host.leave();
+  });
+
   it('opens rooms, exchanges offers/answers, validates host keys, renews TTL, and closes cleanly', async () => {
     let nowMs = 1_000_000;
     const store = memoryStore(() => nowMs);

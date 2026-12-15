@@ -23,7 +23,18 @@ export interface RoomEvents {
 const ROOM_ONLY = new Set<Message['t']>(['hello', 'welcome', 'players', 'refused', 'bye']);
 /** Only the host decides about the battle itself. */
 const HOST_ONLY = new Set<Message['t']>([
-  ...(['start', 'reset', 'tide', 'pulse', 'hit', 'hurt', 'siege', 'shell', 'hunt'] as const),
+  ...([
+    'start',
+    'reset',
+    'tide',
+    'pulse',
+    'hit',
+    'hurt',
+    'siege',
+    'shell',
+    'hunt',
+    'arena',
+  ] as const),
 ]);
 
 /**
@@ -41,13 +52,14 @@ export class Room {
   private constructor(
     readonly isHost: boolean,
     private readonly self: { name: string; mech: MechId },
+    private arena = false,
   ) {
     this.selfId = isHost ? 0 : -1;
     if (isHost) this.players = [{ id: 0, ...self }];
   }
 
-  static host(name: string, mech: MechId): Room {
-    return new Room(true, { name: cleanName(name), mech });
+  static host(name: string, mech: MechId, arena = false): Room {
+    return new Room(true, { name: cleanName(name), mech }, arena);
   }
 
   /** Resolves once the host has let us in. */
@@ -67,8 +79,16 @@ export class Room {
     });
   }
 
+  get isArena(): boolean {
+    return this.arena;
+  }
+
+  get capacity(): number {
+    return this.arena ? 2 : MAX_PLAYERS;
+  }
+
   get isFull(): boolean {
-    return this.players.length >= MAX_PLAYERS;
+    return this.players.length >= this.capacity;
   }
 
   get isOpen(): boolean {
@@ -81,7 +101,7 @@ export class Room {
       const message = this.parse(text)?.message;
       if (message?.t !== 'hello') return;
       const taken = new Set(this.players.map((p) => p.id));
-      const id = [...Array(MAX_PLAYERS).keys()].find((seat) => !taken.has(seat));
+      const id = [...Array(this.capacity).keys()].find((seat) => !taken.has(seat));
       const reason = message.protocol !== PROTOCOL ? 'version' : id === undefined ? 'full' : null;
       if (reason || id === undefined || this.ended) {
         link.send(encode({ t: 'refused', reason: reason ?? 'full' }));
@@ -94,7 +114,7 @@ export class Room {
       link.onMessage = (next) => this.fromGuest(id, next);
       link.onClose = () => this.drop(id);
       const players = [...this.players, player].sort((a, b) => a.id - b.id);
-      link.send(encode({ t: 'welcome', you: id, players }));
+      link.send(encode({ t: 'welcome', you: id, players, arena: this.arena }));
       this.setPlayers(players);
       this.announce(id);
     };
@@ -154,6 +174,7 @@ export class Room {
     const { from, message } = parsed;
     switch (message.t) {
       case 'welcome':
+        this.arena = message.arena;
         this.selfId = message.you;
         return this.setPlayers(message.players);
       case 'players':

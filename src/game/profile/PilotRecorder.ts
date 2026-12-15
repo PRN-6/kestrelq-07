@@ -16,6 +16,7 @@ export function attachPilotRecorder(
   const pilot = () => store.getState();
   let siegePhase: SiegePhase | null = null;
   let patrolling = false;
+  let arena = false;
   /** Districts seen with machines on them since the patrol began. */
   const held = new Set<string>();
 
@@ -24,6 +25,7 @@ export function attachPilotRecorder(
     events.on('mech:changed', ({ mechId }) => pilot().selectMech(mechId)),
     events.on('battle:mode', ({ mode }) => {
       patrolling = mode === 'patrol';
+      arena = mode === 'arena';
       held.clear();
       siegePhase = null;
     }),
@@ -31,7 +33,7 @@ export function attachPilotRecorder(
       if (current === 'playing') pilot().fieldMech(currentMech());
     }),
     events.on('combat:hit', (hit) => {
-      if (hit.destroyed) pilot().addKill(unitFromName(hit.name));
+      if (!arena && hit.destroyed) pilot().addKill(unitFromName(hit.name));
     }),
     events.on('siege:changed', (info) => {
       if (!info) {

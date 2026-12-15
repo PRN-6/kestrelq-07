@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { ENGINE_CONFIG } from '@/config/engineConfig';
+import { ArenaMatch, FIRST_ROUND, roundNumber } from '@/game/arena/ArenaMatch';
+import { arenaSpawn, Switchyard } from '@/game/arena/Switchyard';
 import { AudioManager } from '@/game/audio/AudioManager';
 import { BattleAudio } from '@/game/audio/BattleAudio';
 import { MechMovementAudio } from '@/game/audio/MechMovementAudio';
@@ -66,7 +68,9 @@ import { GODOWN_SPAWNS } from '@/game/world/environments/Godown';
 import { onServicePad } from '@/game/world/Frontier';
 import { SandboxEnvironment } from '@/game/world/environments/SandboxEnvironment';
 import { SandboxTerrain } from '@/game/world/terrain/SandboxTerrain';
+import { heightAt } from '@/game/world/terrain/Valley';
 import type {
+  ArenaInfo,
   BattleMode,
   CameraMode,
   CombatSectorInfo,
@@ -159,6 +163,9 @@ export class GameEngine {
   private frozenRedraws = FROZEN_REDRAWS;
 
   private mode: BattleMode = 'patrol';
+  private yard: Switchyard | null = null;
+  private arena: ArenaInfo | null = null;
+  private match: ArenaMatch | null = null;
   private hunt: HuntMission | null = null;
   private huntScene: HuntScene | null = null;
   private huntPilots: HuntPilot[] = [];
@@ -221,7 +228,17 @@ export class GameEngine {
     return this.phase;
   }
 
+  get arenaInfo() {
+    return this.arena;
+  }
+
   get playerDefense() {
+    if (this.arena)
+      return {
+        ...INITIAL_DEFENSE,
+        shieldSeconds: 0,
+        hull: this.arena.hull[this.room?.isHost ? 0 : 1],
+      };
     return this.engagement?.incoming.status ?? INITIAL_DEFENSE;
   }
 
@@ -270,8 +287,8 @@ export class GameEngine {
 
   get roomState(): CoopRoomState {
     const players: RoomPlayerStatus[] = (this.room?.players ?? []).map((p) => {
-      if (p.id === this.room?.selfId) {
-        const hull = this.engagement?.incoming.status.hull ?? 100;
+      if (this.arena || p.id === this.room?.selfId) {
+        const hull = this.arena?.hull[p.id] ?? this.playerDefense.hull;
         return { ...p, hull, down: hull <= 0 };
       }
       const remote = this.remotePilots.get(p.id);
@@ -280,6 +297,7 @@ export class GameEngine {
     });
     return {
       active: this.room !== null && this.room.isOpen,
+      arena: this.room?.isArena ?? false,
       code: this.roomCode,
       isHost: this.room?.isHost ?? false,
       selfId: this.room?.selfId ?? -1,
@@ -401,7 +419,12 @@ export class GameEngine {
           text: 'Follow the road north into town or press M to plan a route.',
         });
       };
-      this.artillerySystem = new ArtillerySystem(this.scene, this.physicsWorld);
+      this.artillerySystem = new ArtillerySystem(
+        this.scene,
+        this.physicsWorld,
+        undefined,
+        (x, z) => this.yard?.floorAt(x, z) ?? heightAt(x, z),
+      );
       this.artillerySystem.effects.onCrater = (point, size) => this.terrain?.crater(point, size);
       this.engagement = new EngagementSystem(
         this.scene,
@@ -426,6 +449,7 @@ export class GameEngine {
             }
           },
           onDefense: (status) => {
+            if (this.arena) return;
             if (status.hull === 0) this.movementAudio?.stopContinuous();
             this.events.emit('combat:defense', status);
             if (this.inCoopBattle) this.publishRoomState();
@@ -481,7 +505,7 @@ export class GameEngine {
         },
       );
       this.artillerySystem.onShot = (origin, direction) => {
-        if (!this.inCoopBattle || this.room?.isHost)
+        if (!this.arena && (!this.inCoopBattle || this.room?.isHost))
           this.engagement?.reactToShot(origin, direction);
       };
       this.artillerySystem.onLocalShot = (origin, direction, velocity) => {
@@ -497,6 +521,11 @@ export class GameEngine {
       };
       this.artillerySystem.onImpact = (impact) => {
         const { point } = impact;
+        if (this.arena) {
+          this.arenaImpact(impact);
+          this.blastAt(point, 1);
+          return;
+        }
         if (!this.inCoopBattle || this.room?.isHost) {
           this.engagement?.resolveImpact(impact);
         }
@@ -504,7 +533,8 @@ export class GameEngine {
         this.blastAt(point, 1);
       };
       this.artillerySystem.bullets.onImpact = (impact) => {
-        const authoritative = !this.inCoopBattle || this.room?.isHost;
+        if (this.arena) this.arenaImpact(impact);
+        const authoritative = !this.arena && (!this.inCoopBattle || this.room?.isHost);
         const struck = authoritative ? this.engagement?.resolveBullet(impact) : null;
         this.battleAudio?.bullet(
           impact.point,
@@ -550,14 +580,14 @@ export class GameEngine {
     }
   }
 
-  async createRoom(name: string): Promise<string> {
+  async createRoom(name: string, arena = false): Promise<string> {
     if (!this.initialized || this.disposed) {
       throw new Error('Engine not ready');
     }
     this.leaveRoom();
     this.roomClosedReason = null;
     const mech = this.activeMechId;
-    const { room, code } = await openRoom(name, mech, () => this.inCoopBattle);
+    const { room, code } = await openRoom(name, mech, () => this.inCoopBattle, arena);
     if (this.disposed) {
       room.leave();
       throw new Error('Engine disposed');
@@ -587,6 +617,7 @@ export class GameEngine {
     if (!this.initialized || this.disposed || !this.room?.isHost || this.inCoopBattle) {
       return;
     }
+    if (this.room.isArena !== (mode === 'arena') || (mode === 'arena' && !this.room.isFull)) return;
     this.battle += 1;
     this.mode = mode;
     this.enterCoopBattle(this.battle, false);
@@ -721,13 +752,7 @@ export class GameEngine {
       this.teardownCoopBattle();
       this.publishRoomState();
     }
-    this.gameLoop?.setPaused(true);
-    this.inputManager?.setGameplayEnabled(false);
-    this.silence();
-    this.setCameraMode('third-person');
-    this.mode = 'patrol';
-    this.applyWorldReset(0);
-    this.transitionPhase('menu');
+    this.resetToHangar();
   }
 
   resetSandbox(): void {
@@ -750,6 +775,7 @@ export class GameEngine {
     this.fieldRepair = false;
     this.events.emit('battle:mode', { mode: this.mode });
     this.engagement?.incoming.setCoop(this.persistent);
+    this.configureArena();
     this.placePlayer(seat);
     this.artillerySystem?.reset();
     this.environment?.resetDynamicProps();
@@ -757,7 +783,7 @@ export class GameEngine {
     this.terrain?.reset();
     this.enemyUnits.forEach((enemy, index) => {
       enemy.resetToSpawn();
-      if (index >= TIDE_DEPLOYMENTS.length) enemy.withdraw();
+      if (this.arena || index >= TIDE_DEPLOYMENTS.length) enemy.withdraw();
     });
     this.tracker.reset();
     this.fieldBattery.reset();
@@ -785,13 +811,26 @@ export class GameEngine {
     this.engagement?.reset();
     this.publishTarget(null);
     this.refreshSector();
-    this.cameraController?.resetView();
+    if (!this.arena) this.cameraController?.resetView();
+    else {
+      this.events.emit('combat:defense', this.playerDefense);
+      this.events.emit('arena:changed', this.arena);
+    }
     this.gameLoop?.time.reset();
     this.events.emit('sandbox:reset', { timestamp: Date.now() });
     if (this.inCoopBattle) this.publishRoomState();
   }
 
   private placePlayer(seat: number): void {
+    if (this.arena) {
+      const spawn = arenaSpawn(seat, roundNumber(this.arena));
+      this.playerMech?.resetToSpawn(seat, spawn, spawn.yaw);
+      this.cameraController?.resetView(spawn.yaw);
+      this.inputManager?.resetAllInputs();
+      // Populate Rapier's query pipeline before the stationary countdown.
+      this.physicsWorld?.step(ENGINE_CONFIG.fixedTimeStepSeconds);
+      return;
+    }
     const spawns = this.mode === 'siege' ? PILOT_SPAWNS : GODOWN_SPAWNS;
     this.playerMech?.resetToSpawn(seat, spawns[seat % spawns.length]);
   }
@@ -807,7 +846,7 @@ export class GameEngine {
   }
 
   setCameraMode(mode: CameraMode): void {
-    if (!this.cameraController) {
+    if (!this.cameraController || (this.arena && mode === 'debug-orbit')) {
       return;
     }
     this.cameraController.setMode(mode, this.inputManager ?? undefined);
@@ -834,7 +873,7 @@ export class GameEngine {
   applySettings(next: EngineSettingsPayload): void {
     this.settings = { ...next };
     this.frozenRedraws = FROZEN_REDRAWS;
-    this.weather.setModes(next, this.phase !== 'playing');
+    if (!this.arena) this.weather.setModes(next, this.phase !== 'playing');
     this.terrain?.grass.setQuality(next.qualityPreset);
     this.terrain?.surface.setQuality(next.qualityPreset);
     this.terrain?.rain.setQuality(next.qualityPreset);
@@ -865,7 +904,7 @@ export class GameEngine {
       this.cameraController.setBaseFov(next.fov);
     }
 
-    this.physicsDebugRenderer?.setEnabled(next.physicsDebug);
+    this.physicsDebugRenderer?.setEnabled(!this.arena && next.physicsDebug);
     this.audioManager?.setVolumes({
       masterVolume: next.masterVolume,
       sfxVolume: next.sfxVolume,
@@ -921,6 +960,8 @@ export class GameEngine {
     this.hangarFinishes.length = 0;
     this.huntScene?.dispose();
     this.huntScene = null;
+    this.yard?.dispose();
+    this.yard = null;
     this.siege?.dispose();
     this.siege = null;
     this.fieldSquads = null;
@@ -987,6 +1028,11 @@ export class GameEngine {
     }
     const startMs = performance.now();
     if (this.inCutscene) return;
+    if (this.arena) {
+      this.stepArena(fixedDt);
+      this.telemetry?.recordFixedStepDuration(performance.now() - startMs);
+      return;
+    }
 
     const downed = Boolean(this.engagement?.incoming.disabled);
     this.playerMech.setDowned(downed);
@@ -1023,10 +1069,11 @@ export class GameEngine {
     const dt = time.deltaSeconds;
     this.weather.update(dt);
     this.lighting?.updateLighting();
-    this.environment?.update(
-      time.interpolationAlpha,
-      this.playerMech?.object3D.position ?? this.cameraController.camera.position,
-    );
+    if (!this.arena)
+      this.environment?.update(
+        time.interpolationAlpha,
+        this.playerMech?.object3D.position ?? this.cameraController.camera.position,
+      );
     if (this.persistent || !this.engagement?.incoming.disabled) {
       this.playerMech?.updatePose(dt, time.interpolationAlpha);
     }
@@ -1039,7 +1086,7 @@ export class GameEngine {
     }
     this.engagement?.update(dt);
     this.siege?.update(dt);
-    if (this.playerMech) this.terrain?.update(this.playerMech.object3D.position, dt);
+    if (!this.arena && this.playerMech) this.terrain?.update(this.playerMech.object3D.position, dt);
 
     this.cameraController.update(
       dt,
@@ -1076,25 +1123,32 @@ export class GameEngine {
     this.targetScanTimer -= dt;
     if (this.engagement && this.targetScanTimer <= 0) {
       this.targetScanTimer = 0.1;
-      this.publishTarget(
-        this.engagement.findTarget(
-          this.cameraController.camera,
-          this.currentMechSpec.optics.sensorRangeMeters,
-        ),
-      );
+      if (!this.arena)
+        this.publishTarget(
+          this.engagement.findTarget(
+            this.cameraController.camera,
+            this.currentMechSpec.optics.sensorRangeMeters,
+          ),
+        );
       this.refreshSector();
       if (this.playerMech?.ability.active('scout')) {
         this.events.emit(
           'combat:radar',
           radarContacts(
-            this.enemyUnits,
+            this.arena
+              ? [...this.remotePilots.values()].map((p) => ({
+                  active: p.isTargetable,
+                  position: p.getPosition(),
+                  spec: { id: p.pilot.mech },
+                }))
+              : this.enemyUnits,
             this.playerMech.object3D.position,
             this.cameraController.yawRadians,
             this.playerMech.spec.optics.sensorRangeMeters,
           ),
         );
       }
-      if (this.mode !== 'siege' && this.playerMech) {
+      if (!this.arena && this.mode !== 'siege' && this.playerMech) {
         const hunt = this.huntInfo;
         if (hunt) this.events.emit('hunt:changed', hunt);
         this.events.emit('patrol:map', {
@@ -1236,7 +1290,10 @@ export class GameEngine {
 
   private refreshSector(): void {
     const pos = this.playerMech?.getPositionSnapshot();
-    const sector = pos && this.mode !== 'siege' ? resolveCombatSector(pos, this.enemyUnits) : null;
+    const sector =
+      pos && !this.arena && this.mode !== 'siege'
+        ? resolveCombatSector(pos, this.enemyUnits)
+        : null;
     const key = sector ? `${sector.area}:${sector.threat}:${sector.remaining}/${sector.total}` : '';
     if (key === this.lastSectorKey) return;
     this.lastSectorKey = key;
@@ -1270,6 +1327,7 @@ export class GameEngine {
     if (this.inputManager.isActionPressed('toggleCockpit')) {
       this.toggleCockpit();
     }
+    if (this.arena) return;
     if (this.mode !== 'siege' && this.inputManager.isActionPressed('toggleMap')) {
       this.events.emit('patrol:toggleMap', undefined);
     }
@@ -1520,6 +1578,94 @@ export class GameEngine {
     siege.fixedUpdate(dt, squad);
   }
 
+  private configureArena() {
+    const { scene, physicsWorld, playerMech, room } = this;
+    if (!scene || !physicsWorld || !playerMech) return;
+    const arena = this.mode === 'arena';
+    this.physicsDebugRenderer?.setEnabled(!arena && this.settings.physicsDebug);
+    if (this.environment) this.environment.group.visible = !arena;
+    if (this.terrain) this.terrain.group.visible = !arena;
+    if (!arena) {
+      if (this.yard) this.weather.setModes(this.settings, true);
+      this.yard?.dispose();
+      this.yard = this.arena = this.match = null;
+      physicsWorld.duelBodies = undefined;
+      return;
+    }
+    const rival = this.remotePilots.get(room?.isHost ? 1 : 0);
+    const local = playerMech.getExcludeRigidBody();
+    if (!rival || !local) return;
+    this.weather.setModes({ timeOfDay: 'day', weather: 'clear' }, true);
+    this.yard ??= new Switchyard(scene, physicsWorld, this.weather);
+    physicsWorld.duelBodies = { local, opponent: rival.body };
+    this.match = room?.isHost ? new ArenaMatch(playerMech.ability, rival.pilot.mech) : null;
+    this.arena = FIRST_ROUND;
+  }
+
+  private arenaImpact(hit: Parameters<ArenaMatch['impact']>[0]) {
+    const physics = this.physicsWorld;
+    if (!this.match || !physics?.duelBodies) return;
+    const { local, opponent } = physics.duelBodies;
+    this.match.impact(hit, hit.pilot === undefined ? opponent : local, physics);
+  }
+
+  private stepArena(dt: number) {
+    const { room, match, playerMech, physicsWorld } = this;
+    if (!room || !playerMech || !physicsWorld) return;
+    if (this.arena?.phase === 'live') {
+      playerMech.fixedUpdate(dt);
+      this.artillerySystem?.fixedUpdate(dt, playerMech.ability.active('brawler') ? 2 : 1);
+      physicsWorld.step(dt);
+    }
+    if (match) {
+      const rival = this.remotePilots.get(1);
+      match.step(dt, !!rival?.loaded && rival.isTargetable);
+      if (match.info !== this.arena) {
+        this.applyArenaInfo(match.info);
+        room.send({ t: 'arena', battle: this.battle, s: match.info });
+      }
+    }
+  }
+
+  private applyArenaInfo(next: ArenaInfo) {
+    const previous = this.arena;
+    if (!previous || !this.room) return;
+    this.arena = next;
+    const self = this.room.isHost ? 0 : 1;
+    const other = self === 0 ? 1 : 0;
+    if (next.phase === 'countdown' && previous.phase !== 'countdown') {
+      this.artillerySystem?.reset();
+      this.remotePilots.get(other)?.reset();
+      this.placePlayer(self);
+      this.events.emit('sandbox:reset', { timestamp: Date.now() });
+    }
+    if (previous.phase === 'live' && next.phase !== 'live') {
+      this.movementAudio?.stopContinuous();
+      this.playerMech?.setDowned(next.hull[self] === 0);
+    }
+    const taken = previous.hull[self] - next.hull[self];
+    if (taken > 0) {
+      this.cameraController?.addShake(Math.min(0.2, taken * 0.006));
+      this.battleAudio?.hullHit(Math.min(1, taken / 24));
+    }
+    const dealt = previous.hull[other] - next.hull[other];
+    if (dealt > 0) {
+      this.events.emit('combat:hit', {
+        unitId: 'rival',
+        name: this.remotePilots.get(other)?.pilot.name ?? 'Rival',
+        damage: dealt,
+        integrityRatio: next.hull[other] / 100,
+        direct: true,
+        rapid: dealt <= 3,
+        destroyed: next.hull[other] === 0,
+      });
+    }
+    this.events.emit('arena:changed', next);
+    this.events.emit('combat:defense', this.playerDefense);
+    this.publishRoomState();
+    if (next.phase === 'finished') this.debrief();
+  }
+
   private createHunt(site?: number) {
     this.hunt = new HuntMission(site);
     if (this.scene && this.physicsWorld && this.assetManager)
@@ -1671,6 +1817,14 @@ export class GameEngine {
 
     this.roomUnsubscribers = [
       room.events.on('players', ({ joined, left }) => {
+        if (this.arena && left.length) {
+          this.teardownCoopBattle();
+          this.roomClosedReason = 'opponent-left';
+          this.resetToHangar();
+          this.publishRoomState();
+          return;
+        }
+        if (room.isArena && joined.length) this.roomClosedReason = null;
         if (this.inCoopBattle) {
           for (const p of left) {
             const remote = this.remotePilots.get(p.id);
@@ -1703,6 +1857,10 @@ export class GameEngine {
     this.teardownRoom(false);
     this.roomClosedReason = reason;
     this.publishRoomState();
+    this.resetToHangar();
+  }
+
+  private resetToHangar() {
     if (this.phase !== 'menu' && this.phase !== 'booting') {
       this.gameLoop?.setPaused(true);
       this.inputManager?.setGameplayEnabled(false);
@@ -1787,7 +1945,7 @@ export class GameEngine {
       this.playerModels,
       {
         onPlant: (contact) => {
-          this.terrain?.plant(contact);
+          if (!this.arena) this.terrain?.plant(contact);
           this.artillerySystem?.effects.footfall(contact, 0, 0, 0.25);
         },
         onFootTouchdown: (position, ev) => {
@@ -1796,10 +1954,12 @@ export class GameEngine {
         onFootSlide: (point, vx, vz, strength) =>
           this.artillerySystem?.effects.skid(point, vx, vz, strength),
         onRound: (aim, beat, heat) => {
+          if (this.arena && this.arena.phase !== 'live') return;
           this.artillerySystem?.bullets.fire(aim, beat, spreadFor(heat, false), id);
           this.battleAudio?.allyMinigun(aim.muzzle);
         },
       },
+      this.mode === 'arena',
     );
     this.remotePilots.set(id, remote);
   }
@@ -1817,9 +1977,15 @@ export class GameEngine {
     }
 
     this.stateSendAccum += dt;
+    // The host starts the countdown on the first pose. Wait until both rigs can be seen.
+    if (
+      this.arena?.phase === 'countdown' &&
+      !this.remotePilots.get(this.room.isHost ? 1 : 0)?.loaded
+    )
+      return;
     if (this.stateSendAccum >= 0.05) {
       this.stateSendAccum %= 0.05;
-      const hull = this.engagement?.incoming.status.hull ?? 100;
+      const hull = this.playerDefense.hull;
       this.room.send(
         {
           t: 'state',
@@ -1831,6 +1997,7 @@ export class GameEngine {
       );
     }
 
+    if (this.arena) return;
     if (this.room.isHost) {
       this.tideSendAccum += dt;
       if (this.tideSendAccum >= 0.08) {
@@ -1866,10 +2033,16 @@ export class GameEngine {
 
   private handleRoomMessage(from: number, msg: GameMessage): void {
     if (!this.room) return;
+    if ((msg.t === 'start' || msg.t === 'reset') && this.room.isArena !== (msg.mode === 'arena'))
+      return;
     switch (msg.t) {
       case 'ready':
         if (this.room.isHost && this.inCoopBattle) {
           this.room.sendTo(from, { t: 'start', battle: this.battle, mode: this.mode });
+          if (this.arena) {
+            this.room.sendTo(from, { t: 'arena', battle: this.battle, s: this.arena });
+            return;
+          }
           if (this.hunt)
             this.room.sendTo(from, { t: 'hunt', battle: this.battle, s: this.hunt.state });
           this.room.sendTo(from, {
@@ -1907,7 +2080,21 @@ export class GameEngine {
 
     if (!this.inCoopBattle || msg.battle !== this.battle) return;
 
+    if (
+      this.arena &&
+      msg.t !== 'state' &&
+      msg.t !== 'fire' &&
+      msg.t !== 'ability' &&
+      msg.t !== 'arena'
+    )
+      return;
     switch (msg.t) {
+      case 'arena':
+        if (this.arena && !this.room.isHost) this.applyArenaInfo(msg.s);
+        return;
+      case 'ability':
+        this.match?.activateGuest();
+        return;
       case 'hunt':
         if (this.room.isHost || this.mode !== 'hunt') return;
         if (!this.hunt) this.createHunt(msg.s.site);
@@ -1921,12 +2108,24 @@ export class GameEngine {
           this.huntSend = 0;
         return;
       case 'state': {
+        if (this.arena) {
+          msg.s.hull = this.arena.hull[from] ?? 0;
+          msg.s.down = msg.s.hull === 0;
+        }
         this.remotePilots.get(from)?.receive(msg.s, msg.at, performance.now());
         break;
       }
       case 'fire': {
-        this.remotePilots.get(from)?.fired();
+        const remote = this.remotePilots.get(from);
         const origin = new THREE.Vector3(...msg.p);
+        if (
+          this.arena &&
+          (this.arena.phase !== 'live' ||
+            !remote?.isTargetable ||
+            origin.distanceTo(remote.getPosition()) > 12)
+        )
+          return;
+        remote?.fired();
         const dir = new THREE.Vector3(...msg.d);
         const remoteMech = this.remotePilots.get(from)?.pilot.mech ?? 'q07';
         this.artillerySystem?.fire(
@@ -2064,11 +2263,17 @@ export class GameEngine {
       this.inputManager,
       this.cameraController,
       models,
-      (contact) => this.terrain?.plant(contact),
+      (contact) => {
+        if (!this.arena) this.terrain?.plant(contact);
+      },
       this.movementAudio ?? undefined,
       this.artillerySystem,
       spec,
     );
+    this.playerMech.onAbility = () => {
+      if (this.arena && this.room && !this.room.isHost)
+        this.room.send({ t: 'ability', battle: this.battle });
+    };
     this.artillerySystem.setExcludeBody(this.playerMech.getExcludeRigidBody());
     this.engagement.incoming.setLocalBodyHandle(this.playerMech.getExcludeRigidBody()?.handle);
     this.engagement.incoming.setDefenseProfile(spec.defense);

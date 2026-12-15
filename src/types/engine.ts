@@ -156,8 +156,15 @@ export interface CombatSectorInfo {
   readonly total: number;
 }
 
-/** Free roam against the garrison, or holding the fortress against waves. */
-export type BattleMode = 'patrol' | 'siege' | 'hunt';
+export type BattleMode = 'patrol' | 'siege' | 'hunt' | 'arena';
+
+/** Both pairs are ordered by seat, host first. */
+export interface ArenaInfo {
+  readonly phase: 'countdown' | 'live' | 'break' | 'finished';
+  readonly seconds: number;
+  readonly score: readonly [number, number];
+  readonly hull: readonly [number, number];
+}
 
 export interface PatrolMapInfo {
   hunt?: HuntInfo;
@@ -213,6 +220,7 @@ export interface RoomPlayerStatus {
 
 export interface CoopRoomState {
   readonly active: boolean;
+  readonly arena?: boolean;
   readonly code: string | null;
   readonly isHost: boolean;
   readonly selfId: number;
@@ -238,6 +246,7 @@ export interface EngineEventMap {
   'combat:target': { target: CombatTargetInfo | null };
   'combat:sector': { sector: CombatSectorInfo | null };
   'battle:mode': { mode: BattleMode };
+  'arena:changed': ArenaInfo;
   'hunt:changed': HuntInfo | null;
   'patrol:map': PatrolMapInfo;
   'patrol:toggleMap': undefined;

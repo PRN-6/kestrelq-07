@@ -76,7 +76,7 @@ export class RemotePilot {
   private readonly root = new THREE.Group();
   private readonly legs: QuadrupedLocomotionSystem;
   private readonly grapples: GrappleSystem;
-  private readonly label = nameplate();
+  private readonly label;
   private model?: KestrelModels;
   private disposed = false;
   private lastAt = -1;
@@ -99,8 +99,11 @@ export class RemotePilot {
     assets: AssetManager,
     fallback: KestrelModels,
     private readonly hooks?: RemotePilotHooks,
+    opponent = false,
   ) {
-    this.root.name = 'Ally • ' + pilot.name;
+    this.root.name = (opponent ? 'Rival • ' : 'Ally • ') + pilot.name;
+    // A floating label would give away a rival crouched behind low cover.
+    this.label = opponent ? undefined : nameplate();
     this.root.visible = false;
     scene.add(this.root);
     if (this.label) this.root.add(this.label.sprite);
@@ -140,6 +143,10 @@ export class RemotePilot {
         this.model = model;
         this.root.add(model.object);
       });
+  }
+
+  get loaded(): boolean {
+    return !!this.model;
   }
 
   get currentHull(): number {
@@ -265,6 +272,7 @@ export class RemotePilot {
     this.lastShot = this.lastHeard = -Infinity;
     this.recoil = 0;
     this.hull = 100;
+    this.roundsDue = this.heat = 0;
   }
   dispose() {
     this.disposed = true;

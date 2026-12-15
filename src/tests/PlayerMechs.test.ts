@@ -178,9 +178,16 @@ describe('Class-tuned weapons, armor scaling, and co-op sync', () => {
       );
       expect(hello).toEqual({ t: 'hello', protocol: PROTOCOL, name: 'Test', mech });
       const welcome = decode(
-        JSON.parse(encode({ t: 'welcome', you: 0, players: [{ id: 0, name: 'Test', mech }] })),
+        JSON.parse(
+          encode({ t: 'welcome', arena: false, you: 0, players: [{ id: 0, name: 'Test', mech }] }),
+        ),
       );
-      expect(welcome).toEqual({ t: 'welcome', you: 0, players: [{ id: 0, name: 'Test', mech }] });
+      expect(welcome).toEqual({
+        t: 'welcome',
+        arena: false,
+        you: 0,
+        players: [{ id: 0, name: 'Test', mech }],
+      });
     }
     const unknown = decode({ t: 'hello', protocol: PROTOCOL, name: 'Old', mech: 'unknown-rig' });
     expect(unknown).toEqual({ t: 'hello', protocol: PROTOCOL, name: 'Old', mech: 'q07' });

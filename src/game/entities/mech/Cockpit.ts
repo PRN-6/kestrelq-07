@@ -323,7 +323,7 @@ export class Cockpit {
     let alive = 0;
     let total = 0;
     for (const unit of enemies.getAll()) {
-      if (!(unit instanceof EnemyUnit)) continue;
+      if (!(unit instanceof EnemyUnit) || !unit.stationed) continue;
       total++;
       if (!unit.isDestroyed) alive++;
       unit.getCorePosition(this.at).sub(origin);
